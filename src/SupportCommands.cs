@@ -79,6 +79,155 @@ namespace GoldPlus
         }
     }
 
+    // A bridge support: two ends on the part (with their outward normals) and three bend handles between them.
+    // The rail runs from inside the metal at one end, through the handles, into the metal at the other end.
+    class BridgeShape
+    {
+        public const int HandleCount = 5;   // 0 = end A, 1..3 = bend handles, 4 = end B
+        public Point3d A, B;
+        public Vector3d NA, NB;
+        public Point3d[] Mid = new Point3d[3];
+
+        public static BridgeShape Initial(Point3d a, Vector3d na, Point3d b, Vector3d nb, double dia, double bend, bool flip)
+        {
+            var chord = b - a;
+            double len = chord.Length;
+            if (len < dia) return null;
+            // Bulge away from the metal (the mean normal), or sideways when the normals face each other
+            var side = na + nb;
+            side = side - chord * (side * chord) / (len * len);
+            if (!side.Unitize())
+            {
+                side = Vector3d.CrossProduct(chord, Vector3d.ZAxis);
+                if (!side.Unitize()) side = Vector3d.XAxis;
+            }
+            if (flip) side = -side;
+            var s = new BridgeShape { A = a, B = b, NA = na, NB = nb };
+            for (int i = 0; i < 3; i++)
+            {
+                double t = (i + 1) / 4.0;
+                // Parabola-like bow: full height in the middle
+                s.Mid[i] = a + chord * t + side * (len * bend * 4 * t * (1 - t));
+            }
+            return s;
+        }
+
+        public double Length { get { return A.DistanceTo(B); } }
+
+        public Point3d Handle(int i)
+        {
+            return i == 0 ? A : i == 4 ? B : Mid[i - 1];
+        }
+
+        BridgeShape Copy()
+        {
+            return new BridgeShape { A = A, B = B, NA = NA, NB = NB, Mid = (Point3d[])Mid.Clone() };
+        }
+
+        public BridgeShape WithEnd(bool first, Point3d p, Vector3d n)
+        {
+            var s = Copy();
+            if (first) { s.A = p; s.NA = n; } else { s.B = p; s.NB = n; }
+            return s;
+        }
+
+        public BridgeShape WithMid(int i, Point3d p)
+        {
+            var s = Copy();
+            s.Mid[i] = p;
+            return s;
+        }
+
+        // Mirror the bow to the other side of the A-B line
+        public BridgeShape Flipped()
+        {
+            var s = Copy();
+            var chord = B - A;
+            double len2 = chord.SquareLength;
+            for (int i = 0; i < 3; i++)
+            {
+                var d = Mid[i] - A;
+                var along = A + chord * ((d * chord) / len2);
+                s.Mid[i] = along - (Mid[i] - along);
+            }
+            return s;
+        }
+
+        public Brep Build(double dia, double tol)
+        {
+            double r = dia / 2;
+            var pts = new List<Point3d> { A - NA * r, A };
+            pts.AddRange(Mid);
+            pts.Add(B);
+            pts.Add(B - NB * r);
+            return GP_Support.Pipe(Curve.CreateInterpolatedCurve(pts, 3), r, tol);
+        }
+    }
+
+    // The bridge being bent: a purple solid with its handles, drawn all the time (not only while the mouse moves)
+    class BridgeConduit : DisplayConduit
+    {
+        public BridgeShape Shape;
+        public int Grabbed = -1;
+        public double Dia, Tol;
+        Brep m_brep;
+        BridgeShape m_built;
+        static readonly DisplayMaterial Purple = new DisplayMaterial(SColor.FromArgb(150, 100, 225), 0.15);
+
+        public static void DrawHandles(DisplayPipeline d, BridgeShape s, int grabbed)
+        {
+            for (int i = 0; i < BridgeShape.HandleCount; i++)
+            {
+                var color = i == grabbed ? SColor.FromArgb(255, 220, 40) : (i == 0 || i == 4) ? SColor.FromArgb(230, 40, 40) : SColor.FromArgb(40, 200, 90);
+                d.DrawPoint(s.Handle(i), PointStyle.RoundSimple, 10, color);
+            }
+        }
+
+        protected override void CalculateBoundingBox(CalculateBoundingBoxEventArgs e)
+        {
+            var b = Current();
+            if (b != null) e.IncludeBoundingBox(b.GetBoundingBox(false));
+        }
+
+        Brep Current()
+        {
+            if (Shape != m_built) { m_brep = Shape.Build(Dia, Tol); m_built = Shape; }
+            return m_brep;
+        }
+
+        protected override void PostDrawObjects(DrawEventArgs e)
+        {
+            var b = Current();
+            if (b != null) e.Display.DrawBrepShaded(b, Purple);
+        }
+
+        protected override void DrawForeground(DrawEventArgs e)
+        {
+            e.Display.EnableDepthTesting(false);
+            DrawHandles(e.Display, Shape, Grabbed);
+            e.Display.EnableDepthTesting(true);
+        }
+    }
+
+    // While a handle is held, the bridge follows the cursor
+    class HandleGetPoint : GetPoint
+    {
+        public BridgeShape Shape;
+        public Func<Point3d, BridgeShape> Moved;
+        public int Grabbed = -1;
+        public double Dia, Tol;
+
+        protected override void OnDynamicDraw(GetPointDrawEventArgs e)
+        {
+            base.OnDynamicDraw(e);
+            if (Grabbed < 0 || Moved == null) return;
+            var s = Moved(e.CurrentPoint);
+            var b = s.Build(Dia, Tol);
+            if (b != null) e.Display.DrawBrepWires(b, SColor.FromArgb(255, 220, 40), 1);
+            BridgeConduit.DrawHandles(e.Display, s, Grabbed);
+        }
+    }
+
     // Casting / printing supports, as in the "U support / Airprongs" tools:
     // Bridge — a bent rod between two points on the part (two petals, two prongs),
     // Prong — a short rod out of one point along the surface normal. Both ends sink into the metal so they fuse.
@@ -97,22 +246,8 @@ namespace GoldPlus
         // Bent rod between a and b; it bulges away from the metal (along the mean normal), sunk r into both ends
         public static Brep Bridge(Point3d a, Vector3d na, Point3d b, Vector3d nb, double dia, double bend, bool flip, double tol)
         {
-            double r = dia / 2;
-            var chord = b - a;
-            double len = chord.Length;
-            if (len < dia) return null;
-            var side = na + nb;
-            side = side - chord * (side * chord) / (len * len);
-            if (!side.Unitize())
-            {
-                side = Vector3d.CrossProduct(chord, Vector3d.ZAxis);
-                if (!side.Unitize()) side = Vector3d.XAxis;
-            }
-            if (flip) side = -side;
-            var mid = a + chord / 2 + side * (len * bend);
-            var pts = new[] { a - na * r, a, mid, b, b - nb * r };
-            var rail = Curve.CreateInterpolatedCurve(pts, 3);
-            return Pipe(rail, r, tol);
+            var s = BridgeShape.Initial(a, na, b, nb, dia, bend, flip);
+            return s != null ? s.Build(dia, tol) : null;
         }
 
         public static Brep Prong(Point3d p, Vector3d n, double dia, double length, double tol)
@@ -121,11 +256,104 @@ namespace GoldPlus
             return Pipe(rail, dia / 2, tol);
         }
 
-        static Brep Pipe(Curve rail, double r, double tol)
+        internal static Brep Pipe(Curve rail, double r, double tol)
         {
             if (rail == null) return null;
             var pipes = Brep.CreatePipe(rail, r, false, PipeCapMode.Round, true, tol, RhinoMath.ToRadians(1));
             return pipes != null && pipes.Length > 0 ? pipes[0] : null;
+        }
+
+        // Bend a bridge by its handles, like the purple stage in the video: click a handle (red ends slide on the part,
+        // green ones move in the screen plane), move, click again. Enter keeps the bridge.
+        static BridgeShape EditHandles(BridgeShape shape, PartSurface surface, double dia, double tol)
+        {
+            var conduit = new BridgeConduit { Shape = shape, Dia = dia, Tol = tol, Enabled = true };
+            try
+            {
+                return EditLoop(shape, surface, dia, tol, conduit);
+            }
+            finally
+            {
+                conduit.Enabled = false;
+                RhinoDoc.ActiveDoc.Views.Redraw();
+            }
+        }
+
+        static BridgeShape EditLoop(BridgeShape shape, PartSurface surface, double dia, double tol, BridgeConduit conduit)
+        {
+            var initial = shape;
+            while (true)
+            {
+                conduit.Shape = shape;
+                conduit.Grabbed = -1;
+                RhinoDoc.ActiveDoc.Views.Redraw();
+                var gp = new HandleGetPoint { Shape = shape, Dia = dia, Tol = tol };
+                gp.SetCommandPrompt("Гните опору: кликните ручку (красные — концы, зелёные — изгиб), потом новое место. Enter — готово");
+                gp.AcceptNothing(true);
+                int optFlip = gp.AddOption("Flip");
+                int optReset = gp.AddOption("Reset");
+                var r = gp.Get();
+                if (r == GetResult.Nothing || r == GetResult.Cancel) return shape;
+                if (r == GetResult.Option)
+                {
+                    if (gp.OptionIndex() == optFlip) shape = shape.Flipped();
+                    else if (gp.OptionIndex() == optReset) shape = initial;
+                    continue;
+                }
+                if (r != GetResult.Point) return shape;
+                int k = Nearest(gp, shape, dia);
+                if (k < 0)
+                {
+                    RhinoApp.WriteLine("Рядом с кликом нет ручки — кликните по точке на опоре.");
+                    continue;
+                }
+                var grabbed = shape;
+                var mv = new HandleGetPoint { Shape = shape, Dia = dia, Tol = tol, Grabbed = k };
+                if (k == 0 || k == 4)
+                {
+                    mv.Constrain(surface.Mesh, false);
+                    mv.Moved = p =>
+                    {
+                        Point3d q; Vector3d n;
+                        return surface.Frame(p, out q, out n) ? grabbed.WithEnd(k == 0, q, n) : grabbed;
+                    };
+                }
+                else
+                {
+                    var view = gp.View();
+                    var normal = view != null ? view.ActiveViewport.CameraDirection : Vector3d.ZAxis;
+                    mv.Constrain(new Plane(grabbed.Handle(k), normal), false);
+                    mv.Moved = p => grabbed.WithMid(k - 1, p);
+                }
+                conduit.Grabbed = k;
+                RhinoDoc.ActiveDoc.Views.Redraw();
+                mv.SetCommandPrompt("Новое место ручки");
+                if (mv.Get() == GetResult.Point) shape = mv.Moved(mv.Point());
+            }
+        }
+
+        // Handle under the click: by 3D distance (typed points) or within 15 pixels on screen
+        static int Nearest(GetPoint gp, BridgeShape s, double dia)
+        {
+            int best = -1;
+            double bestD = Math.Max(dia * 1.5, s.Length * 0.06);
+            for (int i = 0; i < BridgeShape.HandleCount; i++)
+            {
+                double d = gp.Point().DistanceTo(s.Handle(i));
+                if (d < bestD) { bestD = d; best = i; }
+            }
+            if (best >= 0) return best;
+            var view = gp.View();
+            if (view == null) return -1;
+            var click = gp.Point2d();
+            double bestPx = 15;
+            for (int i = 0; i < BridgeShape.HandleCount; i++)
+            {
+                var sc = view.ActiveViewport.WorldToClient(s.Handle(i));
+                double px = Math.Sqrt((sc.X - click.X) * (sc.X - click.X) + (sc.Y - click.Y) * (sc.Y - click.Y));
+                if (px < bestPx) { bestPx = px; best = i; }
+            }
+            return best;
         }
 
         protected override Result RunCommand(RhinoDoc doc, RunMode mode)
@@ -213,8 +441,11 @@ namespace GoldPlus
                 else if (!first.IsValid) { first = pt; firstN = nrm; continue; }
                 else
                 {
-                    built = Bridge(first, firstN, pt, nrm, d, s_bend, s_flip, tol);
+                    var shape = BridgeShape.Initial(first, firstN, pt, nrm, d, s_bend, s_flip);
                     first = Point3d.Unset;
+                    // In the normal (non-scripted) run the new bridge stays editable by its handles until Enter
+                    if (shape != null && mode == RunMode.Interactive) shape = EditHandles(shape, surface, d, tol);
+                    built = shape != null ? shape.Build(d, tol) : null;
                 }
                 if (built == null)
                 {

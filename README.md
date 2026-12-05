@@ -16,7 +16,7 @@ It runs next to Grasshopper Gold and changes nothing in it.
 | **Curves** | unroll curves to straight lines with length in mm, smart curve (also snapped to a surface), flow along a curve on an object, twisted rope, chain, milgrain |
 | **Placement** | flow from mesh to mesh with History, physics drop/hang simulation, drop to surface, scatter, rotate / scale each object |
 | **Checks** | thickness at a point, thin spots for casting, closest distance, metal weight in all alloys |
-| **Casting** | **supports**: bent bridges between two points or prongs out of one point ("U support / air prongs"), **sprues** that taper into a common trunk |
+| **Casting** | **supports**: bent bridges between two points or prongs out of one point ("U support / air prongs"); a new bridge is bent by dragging its handles (red ends slide on the part, green ones set the bend), **sprues** that taper into a common trunk |
 | **Tools** | 3D text on an object, shell (hollowing cutter with metal savings), shrink-wrap cover, select similar, OBJ / per-object STL export, flip & rotate for drawings |
 
 Every window keeps the viewport live: you can rotate, pan and zoom while it is open.

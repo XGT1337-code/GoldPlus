@@ -256,15 +256,31 @@ class Recorder(object):
             System.Threading.Thread.Sleep(60)
 
 
-def run_with_window(rec, macro, steps):
-    # Runs the command; while its window is open, plays the steps (seconds after it appeared, action, caption)
-    state = {"t0": None, "i": 0, "moved": False}
+def keys(text):
+    # Types into the command line as if from the keyboard ("" = Enter)
+    return lambda w: Rhino.RhinoApp.SendKeystrokes(text, True)
+
+
+def run_with_window(rec, macro, steps, after=False):
+    # Runs the command; while its window is open, plays the steps (seconds after it appeared, action, caption).
+    # after=True: steps also continue once the window is closed (clicks typed with keys())
+    state = {"t0": None, "i": 0, "moved": False, "after": after}
     timer = Eto.Forms.UITimer()
     timer.Interval = 0.1
 
     def tick(sender, e):
         try:
             w = current_window()
+            if w is None and state["t0"] is not None and state.get("after"):
+                # Window closed: keep playing the remaining steps against the command line
+                el = time.time() - state["t0"]
+                while state["i"] < len(steps) and steps[state["i"]][0] <= el:
+                    _, action, caption = steps[state["i"]]
+                    if caption:
+                        rec.caption = caption
+                    if action:
+                        action(None)
+                    state["i"] += 1
             if w is not None:
                 if not state["moved"]:
                     main = Rhino.UI.RhinoEtoApp.MainWindow
@@ -490,13 +506,24 @@ def d_support(rec):
     rec.hold(1.0, "Опоры для литья и печати: GP_Support")
     ids = marks(rec, [Point3d(4, 3, 1), Point3d(4, 3, 5)], "Перемычка: две точки на соседних деталях")
     unmark(ids)
-    run_with_window(rec, "_GP_Support _-SelName sp_a _-SelName sp_b _Enter 4,3,1 4,3,5 _Enter", [
+    # Middle handle of a 0.35 bow between (4,3,1) and (4,3,5) bulging along X sits at (5.4, 3, 3)
+    run_with_window(rec, "_GP_Support _-SelName sp_a _-SelName sp_b _Enter 4,3,1 4,3,5", [
         (0.3, set_field("Тип", 0), "Окно: перемычка или штырь"),
         (1.6, set_field("Толщина опоры", 0.8), "Толщина 0.8 мм"),
         (2.8, set_field("Изгиб перемычки (0 — прямая)", 0.35), "Изгиб — перемычка выгнута дугой"),
         (4.2, press("ДАЛЕЕ"), "ДАЛЕЕ"),
-    ])
+        (5.4, None, "Перемычка фиолетовая — её можно гнуть ручками: красные — концы, зелёные — изгиб"),
+        (7.4, keys("5.4,3,3"), "Берём среднюю ручку"),
+        (8.8, keys("8.5,3,3"), "Ведём — перемычка гнётся"),
+        (10.4, keys("4,3,5"), "Берём красный конец"),
+        (11.8, keys("2,4.5,5"), "Конец скользит по поверхности детали"),
+        (13.4, keys(""), "Enter — опора готова"),
+        (14.6, keys(""), None),
+    ], after=True)
     rec.hold(1.6, "Перемычка встала — концы утоплены в металл")
+    idx = doc.Layers.FindByFullPath("GP_Supports", -1)
+    boxes = [o.Geometry.GetBoundingBox(True) for o in doc.Objects if o.Attributes.LayerIndex == idx]
+    log.append({"support_boxes": [[round(b.Min.X, 2), round(b.Max.X, 2), round(b.Min.Y, 2), round(b.Max.Y, 2)] for b in boxes]})
     ids = marks(rec, [Point3d(12, 3, 1), Point3d(12, 3, 5)], "Ещё одна — опоры ставятся подряд")
     unmark(ids)
     run_plain("_-GP_Support _-SelName sp_a _-SelName sp_b _Enter _Mode=Bridge 12,3,1 12,3,5 _Enter")
