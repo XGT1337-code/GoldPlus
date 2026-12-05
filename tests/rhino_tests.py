@@ -760,6 +760,20 @@ def t_gem_cutter_and_bezel():
     return passed, " | ".join(details) or "cutters=%d bezels=%d" % (len(cut), len(bez)), h1 + h2
 
 
+def t_prongs_in_line():
+    # Four 3 mm stones 3.3 mm apart along X: 2 prongs per gap (3 gaps) + 2 at each end = 10;
+    # the gap prongs stand halfway between the stones
+    for i in range(4):
+        add(gem(i * 3.3, 0, 0, 3.0), name="pil_%d" % i, layer_name="Gems")
+    ok, h = run("_-GP_ProngsInLine _-SelName pil_0 _-SelName pil_1 _-SelName pil_2 _-SelName pil_3 _Enter")
+    prongs = layer_breps("Prongs")
+    solid = all(b.IsSolid for b in prongs)
+    mids = sorted(round(b.GetBoundingBox(True).Center.X, 2) for b in prongs)
+    gap = [x for x in mids if abs(x - 1.65) < 0.05]
+    passed = ok and len(prongs) == 10 and solid and len(gap) == 2
+    return passed, "prongs=%d solid=%s centers x=%s" % (len(prongs), solid, mids), h
+
+
 def t_help_pages():
     # Ctrl+Shift+F1 during a command opens its page: every command's help URL points at an existing help\<command>.html
     plugin = Rhino.PlugIns.PlugIn.Find(System.Guid("fa0c775c-143f-406e-be60-3763d93a96f8"))
@@ -778,7 +792,7 @@ def t_help_pages():
     f1 = keys.GetMacro(Rhino.ApplicationSettings.ShortcutKey.F1)
     help_key = keys.GetMacro(Rhino.ApplicationSettings.ShortcutKey.ShiftCtrlF1)
     # F1 stays Rhino's help, GoldPlus help is on Ctrl+Shift+F1
-    passed = count == 43 and not bad and f1 == "'_Help" and help_key == "'_GP_HelpPage"
+    passed = count == 44 and not bad and f1 == "'_Help" and help_key == "'_GP_HelpPage"
     return passed, "commands=%d bad=%s F1=%r CtrlShiftF1=%r" % (count, bad, f1, help_key), ""
 
 
@@ -796,7 +810,7 @@ def main():
                t_drop_to_surface, t_scatter, t_rotate_each, t_scale_each, t_chain_builder, t_milgrain,
                t_ring_engrave, t_export_each_stl, t_prong_builder, t_flow_mesh, t_prong_history_and_edit, t_gems_on_curve, t_simulation,
                t_help_pages, t_ring_profile, t_rope, t_cathedral,
-               t_support, t_sprue, t_gem_cutter_and_bezel):
+               t_support, t_sprue, t_gem_cutter_and_bezel, t_prongs_in_line):
         test(fn)
     passed = sum(1 for r in results if r.get("passed"))
     results.append({"summary": "%d/%d passed" % (passed, len(results))})

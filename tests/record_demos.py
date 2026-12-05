@@ -593,6 +593,29 @@ def d_bezel(rec):
     rec.hold(2.6, "Готово: обхваты с полочкой под камень")
 
 
+def d_prongs_in_line(rec):
+    plate = add(Box(BoundingBox(Point3d(-3.5, -3.5, -2.4), Point3d(23.3, 3.5, -1.4))).ToBrep())
+    gems = [add(gem(i * 3.3, 0, 0, 3.0), name="pl_%d" % i, layer_name="Gems") for i in range(7)]
+    view_on([plate] + gems, Vector3d(-0.35, 1, -0.75))
+    rec.hold(1.0, "Крапаны в линию: GP_ProngsInLine")
+    rec.hold(1.2, "Выбираем ряд камней")
+    # With a 0.9 mm prong and 0.15 grip the first gap prong stands at (1.65, 0.72) with its handle 0.5 mm up
+    run_with_window(rec, "_GP_ProngsInLine " + " ".join("_-SelName pl_%d" % i for i in range(7)) + " _Enter", [
+        (0.3, None, "Крапаны между соседними камнями с двух сторон и пара на концах"),
+        (1.8, set_field("Диаметр крапана", 0.9), "Диаметр 0.9 мм"),
+        (3.2, set_field("Высота над рундистом", 0.5), "Высота над рундистом 0.5 мм"),
+        (4.6, set_field("Угол крапанов на концах, °", 30.0), "Угол крапанов на концах"),
+        (6.0, press("ДАЛЕЕ"), "ДАЛЕЕ"),
+        (7.2, None, "Теперь любой крапан можно передвинуть за жёлтую ручку"),
+        (8.6, keys("1.65,0.719,0.5"), "Берём ручку крапана"),
+        (10.0, keys("1.65,1.15,0"), "Отвели в сторону: захват красный — крапан почти не держит камни"),
+        (11.8, keys("1.65,1.15,0.5"), "Берём снова"),
+        (13.2, keys("1.65,0.72,0"), "Вернули на место: захват синий"),
+        (14.8, keys(""), "Enter — крапаны готовы"),
+    ], after=True)
+    rec.hold(2.4, "Готово: крапаны на слое Prongs, каждый держит два камня")
+
+
 def d_gems_on_curve(rec):
     ring = add(band(8.5, 10.0, 2.6), layer_name="Metal")
     path = add(xz_circle(10.0), name="gems_path")
@@ -1167,6 +1190,7 @@ def main():
         ("40_sprue", "GP_Sprue — литники", d_sprue),
         ("41_gem_cutter", "GP_GemCutter — каттеры под камни", d_gem_cutter),
         ("42_bezel", "GP_Bezel — обхват под камень", d_bezel),
+        ("43_prongs_in_line", "GP_ProngsInLine — крапаны в линию", d_prongs_in_line),
     ]
     queue = [d for d in demos if not only or d[0] in only.split(",")]
     return queue

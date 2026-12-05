@@ -1,6 +1,6 @@
 # GoldPlus
 
-Jewelry design tools for **Rhino 8**: 43 commands with dark, live-preview windows, a toolbar, and help pages for each command.
+Jewelry design tools for **Rhino 8**: 44 commands with dark, live-preview windows, a toolbar, and help pages for each command.
 It runs next to Grasshopper Gold and changes nothing in it.
 
 Описание на русском: [README.ru.md](README.ru.md)
@@ -12,7 +12,7 @@ It runs next to Grasshopper Gold and changes nothing in it.
 | Area | Commands |
 |---|---|
 | **Rings** | ring size circle (RU / EU / US), size of an existing ring, ring blank (circle + its unrolled length), bracelet / shank resizer, cathedral shank, **shank from a library of 126 cross-section profiles**, engraving along the inside of a ring |
-| **Gems** | gems along a curve (round, oval, pear, marquise, princess, emerald), prong builder (3–64 prongs, e.g. 12-prong Georgian setting), editing prongs and gem sets after saving (`GP_Edit`, History), prong guide points, gem report in carats, gem collision check, **gem cutters** (seat + pavilion cone + pilot hole, any girdle shape), **bezel builder** |
+| **Gems** | gems along a curve (round, oval, pear, marquise, princess, emerald), prong builder (3–64 prongs, e.g. 12-prong Georgian setting), **prongs in line** (shared prongs between neighboring stones of a row on both sides plus end pairs, movable by handles with the grip shown), editing prongs and gem sets after saving (`GP_Edit`, History), prong guide points, gem report in carats, gem collision check, **gem cutters** (seat + pavilion cone + pilot hole, any girdle shape), **bezel builder** |
 | **Curves** | unroll curves to straight lines with length in mm, smart curve (also snapped to a surface), flow along a curve on an object, twisted rope, chain, milgrain |
 | **Placement** | flow from mesh to mesh with History, physics drop/hang simulation, drop to surface, scatter, rotate / scale each object |
 | **Checks** | thickness at a point, thin spots for casting, closest distance, metal weight in all alloys |
