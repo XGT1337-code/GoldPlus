@@ -9,7 +9,6 @@ import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-ICON_INDEX = 14  # GP_CurveUnroll in toolbar/commands.tsv
 FOLDER = r"C:\GoldPlus"
 MACRO = "! _-RunPythonScript " + FOLDER + r"\gp_length.py"
 
@@ -19,11 +18,18 @@ def gid(name):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, "goldplus-matrix9/" + name))
 
 
+def icon_index():
+    # Position of GP_CurveUnroll in the toolbar strip (rows of toolbar/commands.tsv)
+    with open(os.path.join(ROOT, "toolbar", "commands.tsv"), encoding="utf-8") as f:
+        names = [line.split("	")[0] for line in f if line.strip()]
+    return names.index("GP_CurveUnroll")
+
+
 def icon_png(size):
     out = os.path.join(tempfile.gettempdir(), "gp_len_icon_%d.png" % size)
     src = os.path.join(ROOT, "toolbar", "icons_%d.png" % size)
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", src, "-vf",
-                    "crop=%d:%d:%d:0" % (size, size, size * ICON_INDEX), out], check=True)
+                    "crop=%d:%d:%d:0" % (size, size, size * icon_index()), out], check=True)
     with open(out, "rb") as f:
         return base64.b64encode(f.read()).decode("ascii")
 

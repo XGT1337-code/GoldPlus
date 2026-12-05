@@ -708,6 +708,58 @@ def t_ring_profile():
     return passed, "profiles=%d built=%d bad=%s vol=%.2f exact=%.2f" % (n, built, bad[:10], vol, exact), h
 
 
+def layer_breps(name):
+    idx = doc.Layers.FindByFullPath(name, -1)
+    return [o.Geometry for o in doc.Objects if o.Attributes.LayerIndex == idx and isinstance(o.Geometry, Brep)] if idx >= 0 else []
+
+
+def t_support():
+    # Two parallel plates 3 mm apart: a bridge between them and a prong out of the top plate
+    add(box(0, 0, 0, 10, 2, 1), name="partA")
+    add(box(0, 0, 4, 10, 2, 5), name="partB")
+    ok, h = run("_-GP_Support _-SelName partA _-SelName partB _Enter _Mode=Bridge _Diameter=0.8 _Bend=0.3 "
+                "5,1,1 5,1,4 _Mode=Prong _Length=1.5 3,1,5 _Enter")
+    sup = layer_breps("GP_Supports")
+    solid = all(b.IsSolid for b in sup)
+    boxes = [b.GetBoundingBox(True) for b in sup]
+    bridge = [bb for bb in boxes if bb.Min.Z < 1.0 and bb.Max.Z > 4.0]
+    prong = [bb for bb in boxes if bb.Max.Z > 6.0]
+    passed = ok and len(sup) == 2 and solid and len(bridge) == 1 and len(prong) == 1
+    return passed, "supports=%d solid=%s bridge=%d prong=%d" % (len(sup), solid, len(bridge), len(prong)), h
+
+
+def t_sprue():
+    add(sphere(0, 0, 10, 3), name="spr_part")
+    ok, h = run("_-GP_Sprue _-SelName spr_part _Enter 2,0,8 -2,0,8 _Enter")
+    spr = layer_breps("GP_Sprues")
+    solid = all(b.IsSolid for b in spr)
+    low = min(b.GetBoundingBox(True).Min.Z for b in spr) if spr else 0
+    # Piece bottom z=7, trunk top 4 mm lower, 8 mm long trunk with round end: lowest point near -5
+    passed = ok and len(spr) >= 1 and solid and -7 < low < -4
+    return passed, "bodies=%d solid=%s lowest z=%.2f" % (len(spr), solid, low), h
+
+
+def t_gem_cutter_and_bezel():
+    add(gem(0, 0, 0, 3.0), name="cg")
+    ok1, h1 = run("_-GP_GemCutter _-SelName cg _Enter")
+    cut = layer_breps("GP_Cutters")
+    before = set(o.Id for o in doc.Objects)
+    ok2, h2 = run("_-GP_Bezel _-SelName cg _Enter")
+    bez = [o.Geometry for o in doc.Objects if o.Id not in before and isinstance(o.Geometry, Brep)]
+    details = []
+    passed = ok1 and ok2 and len(cut) == 1 and len(bez) == 1
+    if passed:
+        cb = cut[0].GetBoundingBox(True)
+        bb = bez[0].GetBoundingBox(True)
+        # Cutter: girdle 1.5 + 0.05 clearance, 1.5 above the girdle; bezel: 1.5 + 0.03 + 0.5 wall
+        cr, br = cb.Max.X, bb.Max.X
+        details.append("cutter r=%.2f top=%.2f solid=%s" % (cr, cb.Max.Z, cut[0].IsSolid))
+        details.append("bezel r=%.2f solid=%s" % (br, bez[0].IsSolid))
+        passed = (cut[0].IsSolid and bez[0].IsSolid and abs(cr - 1.55) < 0.02 and abs(cb.Max.Z - 1.5) < 0.1
+                  and abs(br - 2.03) < 0.02)
+    return passed, " | ".join(details) or "cutters=%d bezels=%d" % (len(cut), len(bez)), h1 + h2
+
+
 def t_help_pages():
     # Ctrl+Shift+F1 during a command opens its page: every command's help URL points at an existing help\<command>.html
     plugin = Rhino.PlugIns.PlugIn.Find(System.Guid("fa0c775c-143f-406e-be60-3763d93a96f8"))
@@ -726,7 +778,7 @@ def t_help_pages():
     f1 = keys.GetMacro(Rhino.ApplicationSettings.ShortcutKey.F1)
     help_key = keys.GetMacro(Rhino.ApplicationSettings.ShortcutKey.ShiftCtrlF1)
     # F1 stays Rhino's help, GoldPlus help is on Ctrl+Shift+F1
-    passed = count == 39 and not bad and f1 == "'_Help" and help_key == "'_GP_HelpPage"
+    passed = count == 43 and not bad and f1 == "'_Help" and help_key == "'_GP_HelpPage"
     return passed, "commands=%d bad=%s F1=%r CtrlShiftF1=%r" % (count, bad, f1, help_key), ""
 
 
@@ -743,7 +795,8 @@ def main():
     for fn in (t_thickness_at, t_thin_spots, t_closest_distance, t_gem_collision, t_select_similar,
                t_drop_to_surface, t_scatter, t_rotate_each, t_scale_each, t_chain_builder, t_milgrain,
                t_ring_engrave, t_export_each_stl, t_prong_builder, t_flow_mesh, t_prong_history_and_edit, t_gems_on_curve, t_simulation,
-               t_help_pages, t_ring_profile, t_rope, t_cathedral):
+               t_help_pages, t_ring_profile, t_rope, t_cathedral,
+               t_support, t_sprue, t_gem_cutter_and_bezel):
         test(fn)
     passed = sum(1 for r in results if r.get("passed"))
     results.append({"summary": "%d/%d passed" % (passed, len(results))})

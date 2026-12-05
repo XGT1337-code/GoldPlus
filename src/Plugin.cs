@@ -9,8 +9,8 @@ using Rhino.PlugIns;
 
 [assembly: AssemblyTitle("GoldPlus")]
 [assembly: AssemblyDescription("Дополнительные ювелирные команды для Rhino 8 (работают рядом с Grasshopper Gold)")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyFileVersion("0.2.0.0")]
 [assembly: Guid("fa0c775c-143f-406e-be60-3763d93a96f8")]
 [assembly: PlugInDescription(DescriptionType.Organization, "GoldPlus")]
 
@@ -37,6 +37,14 @@ namespace GoldPlus
             // Earlier builds took over F1 itself; give it back.
             if (ShortcutKeySettings.GetMacro(ShortcutKey.F1) == HelpMacro) ShortcutKeySettings.SetMacro(ShortcutKey.F1, "'_Help");
             if (string.IsNullOrEmpty(ShortcutKeySettings.GetMacro(ShortcutKey.ShiftCtrlF1))) ShortcutKeySettings.SetMacro(ShortcutKey.ShiftCtrlF1, HelpMacro);
+
+            // Splash once the Rhino window is up
+            if (Splash.Wanted())
+            {
+                EventHandler show = null;
+                show = (s, e) => { RhinoApp.Idle -= show; Splash.ShowOnce(); };
+                RhinoApp.Idle += show;
+            }
             return LoadReturnCode.Success;
         }
     }

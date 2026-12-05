@@ -9,6 +9,7 @@ New-Item -ItemType Directory -Force "$root\bin" | Out-Null
 & $csc /nologo /target:library /optimize+ /codepage:65001 `
     /out:"$root\bin\GoldPlus.rhp" `
     /r:"$rhino\RhinoCommon.dll" /r:"$rhino\Eto.dll" /r:"$rhino\Rhino.UI.dll" /r:"$fw\netstandard.dll" `
+    /resource:"$root\src\splash.png,GoldPlus.splash.png" `
     "$root\src\*.cs"
 if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 Write-Host "OK: $root\bin\GoldPlus.rhp"

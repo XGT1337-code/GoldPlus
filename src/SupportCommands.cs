@@ -1,0 +1,571 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices;
+using Rhino;
+using Rhino.Commands;
+using Rhino.Display;
+using Rhino.DocObjects;
+using Rhino.Geometry;
+using Rhino.Input;
+using Rhino.Input.Custom;
+using SColor = System.Drawing.Color;
+
+namespace GoldPlus
+{
+    // Points picked on the part: the part is meshed once and the cursor stays on that mesh
+    class PartSurface
+    {
+        readonly Mesh m_mesh;
+
+        PartSurface(Mesh mesh) { m_mesh = mesh; }
+
+        public static PartSurface From(IEnumerable<RhinoObject> objects)
+        {
+            var mesh = new Mesh();
+            foreach (var o in objects)
+            {
+                var m = Util.ObjectMesh(o, MeshingParameters.Default);
+                if (m == null) continue;
+                // Inside-out solids would give normals pointing into the metal
+                if (m.IsClosed && m.SolidOrientation() < 0) m.Flip(true, true, true);
+                mesh.Append(m);
+            }
+            if (mesh.Vertices.Count == 0) return null;
+            mesh.Normals.ComputeNormals();
+            mesh.FaceNormals.ComputeFaceNormals();
+            return new PartSurface(mesh);
+        }
+
+        public Mesh Mesh { get { return m_mesh; } }
+
+        // Point on the part next to p and the outward normal there
+        public bool Frame(Point3d p, out Point3d onPart, out Vector3d normal)
+        {
+            onPart = p;
+            normal = Vector3d.ZAxis;
+            var mp = m_mesh.ClosestMeshPoint(p, 0);
+            if (mp == null) return false;
+            onPart = mp.Point;
+            normal = m_mesh.NormalAt(mp);
+            return normal.Unitize();
+        }
+
+        public static List<RhinoObject> PickParts(string prompt)
+        {
+            var go = new GetObject();
+            go.SetCommandPrompt(prompt);
+            go.GeometryFilter = ObjectType.Brep | ObjectType.Extrusion | ObjectType.Mesh | ObjectType.SubD | ObjectType.InstanceReference;
+            go.GroupSelect = true;
+            go.EnablePreSelect(true, true);
+            if (go.GetMultiple(1, 0) != GetResult.Object) return null;
+            var list = new List<RhinoObject>();
+            for (int i = 0; i < go.ObjectCount; i++) list.Add(go.Object(i).Object());
+            return list;
+        }
+    }
+
+    // GetPoint on the part that draws what the next click would build
+    class PartGetPoint : GetPoint
+    {
+        public Func<Point3d, Brep> Preview;
+
+        protected override void OnDynamicDraw(GetPointDrawEventArgs e)
+        {
+            base.OnDynamicDraw(e);
+            if (Preview == null) return;
+            var b = Preview(e.CurrentPoint);
+            if (b != null) e.Display.DrawBrepWires(b, SColor.FromArgb(170, 110, 230), 1);
+        }
+    }
+
+    // Casting / printing supports, as in the "U support / Airprongs" tools:
+    // Bridge — a bent rod between two points on the part (two petals, two prongs),
+    // Prong — a short rod out of one point along the surface normal. Both ends sink into the metal so they fuse.
+    [Guid("6c1f0a52-8e3b-4d27-9b5e-2f7a41c9d803")]
+    public class GP_Support : GoldCommand
+    {
+        static int s_mode = 0;
+        static double s_dia = 0.8;
+        static double s_bend = 0.3;
+        static double s_length = 1.5;
+        static bool s_flip = false;
+        public static readonly string[] ModeNames = { "Перемычка (2 точки)", "Штырь (1 точка)" };
+
+        public override string EnglishName { get { return "GP_Support"; } }
+
+        // Bent rod between a and b; it bulges away from the metal (along the mean normal), sunk r into both ends
+        public static Brep Bridge(Point3d a, Vector3d na, Point3d b, Vector3d nb, double dia, double bend, bool flip, double tol)
+        {
+            double r = dia / 2;
+            var chord = b - a;
+            double len = chord.Length;
+            if (len < dia) return null;
+            var side = na + nb;
+            side = side - chord * (side * chord) / (len * len);
+            if (!side.Unitize())
+            {
+                side = Vector3d.CrossProduct(chord, Vector3d.ZAxis);
+                if (!side.Unitize()) side = Vector3d.XAxis;
+            }
+            if (flip) side = -side;
+            var mid = a + chord / 2 + side * (len * bend);
+            var pts = new[] { a - na * r, a, mid, b, b - nb * r };
+            var rail = Curve.CreateInterpolatedCurve(pts, 3);
+            return Pipe(rail, r, tol);
+        }
+
+        public static Brep Prong(Point3d p, Vector3d n, double dia, double length, double tol)
+        {
+            var rail = new LineCurve(p - n * (dia / 2), p + n * length);
+            return Pipe(rail, dia / 2, tol);
+        }
+
+        static Brep Pipe(Curve rail, double r, double tol)
+        {
+            if (rail == null) return null;
+            var pipes = Brep.CreatePipe(rail, r, false, PipeCapMode.Round, true, tol, RhinoMath.ToRadians(1));
+            return pipes != null && pipes.Length > 0 ? pipes[0] : null;
+        }
+
+        protected override Result RunCommand(RhinoDoc doc, RunMode mode)
+        {
+            double mm = Util.ToMm(doc);
+            double tol = doc.ModelAbsoluteTolerance;
+            var modeOpt = s_mode;
+            var dia = new OptionDouble(s_dia, 0.1, 10);
+            var bend = new OptionDouble(s_bend, -1, 1);
+            var length = new OptionDouble(s_length, 0.1, 50);
+            var flip = new OptionToggle(s_flip, "No", "Yes");
+
+            if (mode == RunMode.Interactive)
+            {
+                var w = new GoldWindow("опоры", "Опоры для литья и печати");
+                w.Section("Тип опоры");
+                var fMode = w.Pills("Тип", ModeNames, s_mode);
+                w.Section("Размеры, мм");
+                var fDia = w.Number("Толщина опоры", s_dia, 0.1, 10, 2, 0.05, 0.3, 2);
+                var fBend = w.Number("Изгиб перемычки (0 — прямая)", s_bend, -1, 1, 2, 0.05, 0, 0.8);
+                var fLen = w.Number("Длина штыря", s_length, 0.1, 50, 2, 0.1, 0.3, 5);
+                var fFlip = w.Toggle("Выгнуть перемычку в другую сторону", s_flip);
+                w.OnInfo(() => fMode.Index == 0
+                    ? "Дальше: кликайте две точки на детали — между ними встанет перемычка. Повторяйте, Enter — готово."
+                    : "Дальше: кликайте точку на детали — из неё вырастет штырь по нормали. Повторяйте, Enter — готово.");
+                if (!w.Run(doc, "ДАЛЕЕ")) return Result.Cancel;
+                s_mode = fMode.Index; s_dia = fDia.Value; s_bend = fBend.Value; s_length = fLen.Value; s_flip = fFlip.Value;
+                modeOpt = s_mode;
+                dia = new OptionDouble(s_dia, 0.1, 10);
+                bend = new OptionDouble(s_bend, -1, 1);
+                length = new OptionDouble(s_length, 0.1, 50);
+                flip = new OptionToggle(s_flip, "No", "Yes");
+            }
+
+            var parts = PartSurface.PickParts("Выберите деталь (все части, к которым ставятся опоры), Enter");
+            if (parts == null) return Result.Cancel;
+            var surface = PartSurface.From(parts);
+            if (surface == null) return Result.Failure;
+            doc.Objects.UnselectAll();
+            doc.Views.Redraw();
+
+            var attr = doc.CreateDefaultAttributes();
+            attr.LayerIndex = Util.EnsureLayer(doc, "GP_Supports", SColor.FromArgb(245, 205, 40));
+            int made = 0;
+            Point3d first = Point3d.Unset;
+            Vector3d firstN = Vector3d.Unset;
+            while (true)
+            {
+                s_mode = modeOpt; s_dia = dia.CurrentValue; s_bend = bend.CurrentValue; s_length = length.CurrentValue; s_flip = flip.CurrentValue;
+                double d = s_dia / mm, L = s_length / mm;
+                var gp = new PartGetPoint();
+                gp.Constrain(surface.Mesh, false);
+                gp.AcceptNothing(true);
+                bool bridge = s_mode == 0;
+                gp.SetCommandPrompt(bridge
+                    ? (first.IsValid ? "Вторая точка перемычки" : "Первая точка перемычки (Enter — готово)")
+                    : "Точка штыря (Enter — готово)");
+                gp.AddOptionList("Mode", new[] { "Bridge", "Prong" }, s_mode);
+                gp.AddOptionDouble("Diameter", ref dia);
+                gp.AddOptionDouble("Bend", ref bend);
+                gp.AddOptionDouble("Length", ref length);
+                gp.AddOptionToggle("Flip", ref flip);
+                var a0 = first;
+                var an = firstN;
+                gp.Preview = p =>
+                {
+                    Point3d q; Vector3d n;
+                    if (!surface.Frame(p, out q, out n)) return null;
+                    if (!bridge) return Prong(q, n, d, L, tol);
+                    return a0.IsValid ? Bridge(a0, an, q, n, d, s_bend, s_flip, tol) : null;
+                };
+                var r = gp.Get();
+                if (r == GetResult.Option)
+                {
+                    if (gp.Option().EnglishName == "Mode") { modeOpt = gp.Option().CurrentListOptionIndex; first = Point3d.Unset; }
+                    continue;
+                }
+                if (r == GetResult.Nothing) break;
+                if (r != GetResult.Point) return made > 0 ? Result.Success : Result.Cancel;
+
+                Point3d pt; Vector3d nrm;
+                if (!surface.Frame(gp.Point(), out pt, out nrm)) continue;
+                Brep built = null;
+                if (!bridge) built = Prong(pt, nrm, d, L, tol);
+                else if (!first.IsValid) { first = pt; firstN = nrm; continue; }
+                else
+                {
+                    built = Bridge(first, firstN, pt, nrm, d, s_bend, s_flip, tol);
+                    first = Point3d.Unset;
+                }
+                if (built == null)
+                {
+                    RhinoApp.WriteLine("Опора не построилась: точки слишком близко.");
+                    continue;
+                }
+                doc.Objects.AddBrep(built, attr);
+                made++;
+                doc.Views.Redraw();
+            }
+            RhinoApp.WriteLine(string.Format("Опор поставлено: {0} (слой GP_Supports).", made));
+            return made > 0 ? Result.Success : Result.Nothing;
+        }
+    }
+
+    // Casting sprues: click the feed points on the piece; each gets a tapered sprue to a common trunk under the piece
+    [Guid("0e9b7d14-5a63-4f8c-8a1e-93c2d6b4f517")]
+    public class GP_Sprue : GoldCommand
+    {
+        static double s_feed = 1.2;   // sprue diameter at the piece
+        static double s_root = 1.8;   // sprue diameter at the trunk
+        static double s_trunk = 3.5;  // trunk diameter
+        static double s_gap = 4.0;    // from the lowest point of the piece to the top of the trunk
+        static double s_trunkLen = 8.0;
+
+        public override string EnglishName { get { return "GP_Sprue"; } }
+
+        // Sprues and trunk for feed points (with outward normals) under a piece whose lowest CPlane height is known
+        public static List<Brep> Build(List<Tuple<Point3d, Vector3d>> feeds, Plane cplane, double bottom, double mm, double tol)
+        {
+            var result = new List<Brep>();
+            if (feeds.Count == 0) return result;
+            // Trunk under the middle of the feed points, below the piece
+            var center = new Point3d(feeds.Average(f => f.Item1.X), feeds.Average(f => f.Item1.Y), feeds.Average(f => f.Item1.Z));
+            double u, v;
+            cplane.ClosestParameter(center, out u, out v);
+            var top = cplane.PointAt(u, v) + cplane.ZAxis * (bottom - s_gap / mm);
+            var foot = top - cplane.ZAxis * (s_trunkLen / mm);
+            var trunk = Brep.CreatePipe(new LineCurve(top, foot), s_trunk / mm / 2, false, PipeCapMode.Round, true, tol, RhinoMath.ToRadians(1));
+            if (trunk != null) result.AddRange(trunk);
+            foreach (var f in feeds)
+            {
+                var start = f.Item1 - f.Item2 * (s_feed / mm / 2);
+                var end = top - cplane.ZAxis * (s_trunk / mm / 4);
+                if (start.DistanceTo(end) < tol * 10) continue;
+                var pipes = Brep.CreatePipe(new LineCurve(start, end), new[] { 0.0, 1.0 },
+                    new[] { s_feed / mm / 2, s_root / mm / 2 }, true, PipeCapMode.Round, true, tol, RhinoMath.ToRadians(1));
+                if (pipes != null) result.AddRange(pipes);
+            }
+            // One solid if the union works, otherwise the separate pieces
+            if (result.Count > 1)
+            {
+                var union = Brep.CreateBooleanUnion(result, tol);
+                if (union != null && union.Length > 0) return union.ToList();
+            }
+            return result;
+        }
+
+        protected override Result RunCommand(RhinoDoc doc, RunMode mode)
+        {
+            double mm = Util.ToMm(doc);
+            double tol = doc.ModelAbsoluteTolerance;
+            if (mode == RunMode.Interactive)
+            {
+                var w = new GoldWindow("литники", "Литники для литья");
+                w.Section("Литник у детали, мм");
+                var fFeed = w.Number("Толщина у детали", s_feed, 0.3, 10, 2, 0.1, 0.5, 3);
+                var fRoot = w.Number("Толщина у ствола", s_root, 0.3, 10, 2, 0.1, 0.5, 4);
+                w.Section("Ствол, мм");
+                var fTrunk = w.Number("Толщина ствола", s_trunk, 0.5, 20, 2, 0.1, 1, 8);
+                var fGap = w.Number("Отступ ствола от детали", s_gap, 0, 50, 1, 0.5, 1, 15);
+                var fLen = w.Number("Длина ствола", s_trunkLen, 1, 100, 1, 0.5, 2, 30);
+                w.OnInfo(() => "Дальше: выберите деталь, кликните точки, куда подводить литники, Enter.\nСтвол встанет под деталью по CPlane.");
+                if (!w.Run(doc, "ДАЛЕЕ")) return Result.Cancel;
+                s_feed = fFeed.Value; s_root = fRoot.Value; s_trunk = fTrunk.Value; s_gap = fGap.Value; s_trunkLen = fLen.Value;
+            }
+
+            var parts = PartSurface.PickParts("Выберите деталь для литников, Enter");
+            if (parts == null) return Result.Cancel;
+            var surface = PartSurface.From(parts);
+            if (surface == null) return Result.Failure;
+            doc.Objects.UnselectAll();
+            var cplane = Util.ActiveCPlane(doc);
+            double bottom = double.MaxValue;
+            foreach (Point3f p in surface.Mesh.Vertices)
+            {
+                double u, v;
+                cplane.ClosestParameter(new Point3d(p), out u, out v);
+                bottom = Math.Min(bottom, (new Point3d(p) - cplane.Origin) * cplane.ZAxis);
+            }
+
+            var feeds = new List<Tuple<Point3d, Vector3d>>();
+            while (true)
+            {
+                var gp = new PartGetPoint();
+                gp.Constrain(surface.Mesh, false);
+                gp.AcceptNothing(true);
+                gp.SetCommandPrompt(string.Format("Точка литника {0} (Enter — построить)", feeds.Count + 1));
+                var r = gp.Get();
+                if (r == GetResult.Nothing) break;
+                if (r != GetResult.Point) return Result.Cancel;
+                Point3d pt; Vector3d n;
+                if (surface.Frame(gp.Point(), out pt, out n)) feeds.Add(Tuple.Create(pt, n));
+            }
+            if (feeds.Count == 0) return Result.Nothing;
+
+            var breps = Build(feeds, cplane, bottom, mm, tol);
+            var attr = doc.CreateDefaultAttributes();
+            attr.LayerIndex = Util.EnsureLayer(doc, "GP_Sprues", SColor.FromArgb(220, 90, 60));
+            var ids = breps.Select(b => doc.Objects.AddBrep(b, attr)).Where(id => id != Guid.Empty).ToList();
+            if (ids.Count > 1) doc.Groups.Add(ids);
+            RhinoApp.WriteLine(string.Format("Литников: {0}, тел в модели: {1} (слой GP_Sprues).", feeds.Count, ids.Count));
+            doc.Views.Redraw();
+            return Result.Success;
+        }
+    }
+
+    // Shapes built from a gem's girdle outline: the outline is scaled about its center and moved along the gem axis,
+    // so round, oval, pear and marquise stones all work
+    static class GirdleSolids
+    {
+        public static Curve Ring(StoneOutline s, double scale, double height)
+        {
+            var c = s.Girdle.DuplicateCurve();
+            c.Transform(Transform.Scale(s.Plane.Origin, scale));
+            c.Transform(Transform.Translation(s.Plane.ZAxis * height));
+            return c;
+        }
+
+        // Mean radius of the girdle
+        public static double Radius(StoneOutline s) { return s.Girdle.GetLength() / (2 * Math.PI); }
+
+        // The section search can land just under the girdle, on the pavilion slope, which makes seats too tight:
+        // grow the outline to the stone's true widest ring and move it to the girdle height
+        public static StoneOutline AtGirdle(StoneOutline s, RhinoObject stone)
+        {
+            var g = GirdleFinder.Find(stone);
+            if (g == null) return s;
+            var pl = s.Plane;
+            var pts = s.Girdle.DivideEquidistant(s.Girdle.GetLength() / 400);
+            if (pts == null || pts.Length == 0) return s;
+            double widest = pts.Max(p => { var d = p - pl.Origin; return (d - pl.ZAxis * (d * pl.ZAxis)).Length; });
+            if (widest <= 0) return s;
+            var c = s.Girdle.DuplicateCurve();
+            c.Transform(Transform.Scale(pl.Origin, g.Radius / widest));
+            var lift = pl.ZAxis * ((g.Center - pl.Origin) * pl.ZAxis);
+            c.Transform(Transform.Translation(lift));
+            pl.Origin = pl.Origin + lift;
+            return new StoneOutline { Girdle = c, Plane = pl, SourceId = s.SourceId };
+        }
+
+        // Straight loft through rings (scale, height), bottom to top, capped
+        public static Brep Solid(StoneOutline s, IList<Tuple<double, double>> rings, double tol)
+        {
+            var curves = rings.Select(r => Ring(s, r.Item1, r.Item2)).ToList();
+            var loft = Brep.CreateFromLoft(curves, Point3d.Unset, Point3d.Unset, LoftType.Straight, false);
+            if (loft == null || loft.Length == 0) return null;
+            var brep = loft[0].CapPlanarHoles(tol);
+            if (brep == null) return null;
+            if (brep.SolidOrientation == BrepSolidOrientation.Inward) brep.Flip();
+            return brep;
+        }
+    }
+
+    // Gem cutters: the stone's seat to subtract from metal — clearance around the girdle, room above for the crown,
+    // a cone under the pavilion and a pilot hole
+    [Guid("9a4e2c71-3b58-4d6f-b0c2-7e1d5f8a2b36")]
+    public class GP_GemCutter : GoldCommand
+    {
+        static double s_clear = 0.05;
+        static double s_top = 1.5;
+        static double s_angle = 42;
+        static double s_hole = 0.5;    // pilot hole width as a share of the girdle
+        static double s_holeDepth = 2.0;
+
+        public override string EnglishName { get { return "GP_GemCutter"; } }
+
+        internal static Brep Cutter(StoneOutline s, double mm, double tol)
+        {
+            double R = GirdleSolids.Radius(s);
+            if (R <= tol) return null;
+            double sg = 1 + s_clear / mm / R;
+            double sh = Math.Max(0.05, Math.Min(0.95, s_hole));
+            double cone = R * (sg - sh) * Math.Tan(RhinoMath.ToRadians(s_angle));
+            return GirdleSolids.Solid(s, new[]
+            {
+                Tuple.Create(sh, -cone - s_holeDepth / mm),
+                Tuple.Create(sh, -cone),
+                Tuple.Create(sg, 0.0),
+                Tuple.Create(sg, s_top / mm),
+            }, tol);
+        }
+
+        protected override Result RunCommand(RhinoDoc doc, RunMode mode)
+        {
+            double mm = Util.ToMm(doc);
+            double tol = doc.ModelAbsoluteTolerance;
+            var stones = PickStones(doc, "Выберите камни для каттеров (Enter — все камни со слоя Gems)");
+            if (stones == null) return Result.Cancel;
+
+            if (mode == RunMode.Interactive)
+            {
+                var w = new GoldWindow("каттеры", "Каттеры под камни");
+                w.Section("Гнездо, мм");
+                var fClear = w.Number("Зазор вокруг рундиста", s_clear, 0, 1, 2, 0.01, 0, 0.3);
+                var fTop = w.Number("Высота над рундистом", s_top, 0, 20, 2, 0.1, 0, 5);
+                var fAngle = w.Number("Угол павильона, °", s_angle, 20, 70, 0, 1, 30, 55);
+                w.Section("Отверстие снизу");
+                var fHole = w.Number("Ширина (доля от камня)", s_hole, 0.05, 0.95, 2, 0.05, 0.2, 0.8);
+                var fDepth = w.Number("Глубина, мм", s_holeDepth, 0, 20, 2, 0.1, 0, 6);
+                Action pull = () => { s_clear = fClear.Value; s_top = fTop.Value; s_angle = fAngle.Value; s_hole = fHole.Value; s_holeDepth = fDepth.Value; };
+                w.OnInfo(() => { pull(); return string.Format("Камней: {0}. Каттер вычитается из металла (BooleanDifference) — получится гнездо.", stones.Count); });
+                w.OnPreview(() =>
+                {
+                    pull();
+                    var set = new PreviewSet();
+                    foreach (var s in stones) { var b = Cutter(s, mm, tol); if (b != null) set.Breps.Add(b); }
+                    return set;
+                });
+                if (!w.Run(doc)) return Result.Cancel;
+                pull();
+            }
+
+            var attr = doc.CreateDefaultAttributes();
+            attr.LayerIndex = Util.EnsureLayer(doc, "GP_Cutters", SColor.FromArgb(230, 60, 70));
+            int made = 0;
+            foreach (var s in stones)
+            {
+                var b = Cutter(s, mm, tol);
+                if (b != null && doc.Objects.AddBrep(b, attr) != Guid.Empty) made++;
+            }
+            RhinoApp.WriteLine(string.Format("Каттеров: {0} из {1} (слой GP_Cutters).", made, stones.Count));
+            doc.Views.Redraw();
+            return made > 0 ? Result.Success : Result.Failure;
+        }
+
+        // Stones as girdle outlines; Enter takes every stone on gem layers
+        internal static List<StoneOutline> PickStones(RhinoDoc doc, string prompt)
+        {
+            var go = new GetObject();
+            go.SetCommandPrompt(prompt);
+            go.GeometryFilter = ObjectType.Brep | ObjectType.Extrusion | ObjectType.Mesh | ObjectType.InstanceReference | ObjectType.Curve;
+            go.GroupSelect = true;
+            go.EnablePreSelect(true, true);
+            go.AcceptNothing(true);
+            var r = go.GetMultiple(1, 0);
+            var objects = new List<RhinoObject>();
+            if (r == GetResult.Object)
+                for (int i = 0; i < go.ObjectCount; i++) objects.Add(go.Object(i).Object());
+            else if (r == GetResult.Nothing)
+                objects.AddRange(doc.Objects.Where(o => o.Visible && Util.IsGemObject(doc, o) && !(o.Geometry is Curve)));
+            else return null;
+            doc.Objects.UnselectAll();
+            var stones = objects.Select(o => { var s = ProngBuilder.Outline(doc, o); return s == null || o.Geometry is Curve ? s : GirdleSolids.AtGirdle(s, o); })
+                .Where(s => s != null).ToList();
+            if (stones.Count == 0)
+            {
+                RhinoApp.WriteLine("Камни не найдены.");
+                return null;
+            }
+            return stones;
+        }
+    }
+
+    // Bezel (rub-over) setting around a gem: a wall of any girdle shape with a seat ledge the stone rests on,
+    // optionally narrowing toward the bottom like a cone bezel
+    [Guid("4d7b1e93-62a8-4c05-9f3e-a85c2b19d6f4")]
+    public class GP_Bezel : GoldCommand
+    {
+        static double s_wall = 0.5;
+        static double s_above = 0.8;
+        static double s_below = 1.6;
+        static double s_seat = 0.35;
+        static double s_seatDepth = 0.2;
+        static double s_taper = 0.15;
+        static double s_clear = 0.03;
+
+        public override string EnglishName { get { return "GP_Bezel"; } }
+
+        internal static Brep Bezel(StoneOutline s, double mm, double tol)
+        {
+            double R = GirdleSolids.Radius(s);
+            if (R <= tol) return null;
+            double so = 1 + (s_clear + s_wall) / mm / R;
+            double sc = 1 + s_clear / mm / R;
+            double ss = Math.Max(0.1, 1 - s_seat / mm / R);
+            double below = s_below / mm, above = s_above / mm, ledge = Math.Min(s_seatDepth / mm, below * 0.9);
+            var outer = GirdleSolids.Solid(s, new[]
+            {
+                Tuple.Create(Math.Max(ss + 0.02, so * (1 - s_taper)), -below),
+                Tuple.Create(so, -ledge),
+                Tuple.Create(so, above),
+            }, tol);
+            double eps = 0.2 / mm;
+            var cutter = GirdleSolids.Solid(s, new[]
+            {
+                Tuple.Create(ss, -below - eps),
+                Tuple.Create(ss, -ledge),
+                Tuple.Create(sc, -ledge),
+                Tuple.Create(sc, above + eps),
+            }, tol);
+            if (outer == null || cutter == null) return null;
+            var diff = Brep.CreateBooleanDifference(outer, cutter, tol);
+            return diff != null && diff.Length == 1 ? diff[0] : null;
+        }
+
+        protected override Result RunCommand(RhinoDoc doc, RunMode mode)
+        {
+            double mm = Util.ToMm(doc);
+            double tol = doc.ModelAbsoluteTolerance;
+            var stones = GP_GemCutter.PickStones(doc, "Выберите камни для обхвата (Enter — все камни со слоя Gems)");
+            if (stones == null) return Result.Cancel;
+
+            if (mode == RunMode.Interactive)
+            {
+                var w = new GoldWindow("обхват", "Обхват (бизель) под камень");
+                w.Section("Стенка, мм");
+                var fWall = w.Number("Толщина стенки", s_wall, 0.1, 5, 2, 0.05, 0.2, 1.5);
+                var fAbove = w.Number("Высота над рундистом", s_above, 0, 10, 2, 0.05, 0, 3);
+                var fBelow = w.Number("Высота под рундистом", s_below, 0.2, 20, 2, 0.1, 0.3, 5);
+                var fTaper = w.Number("Сужение книзу (0 — прямой)", s_taper, 0, 0.6, 2, 0.05, 0, 0.5);
+                w.Section("Посадка камня, мм");
+                var fSeat = w.Number("Ширина полочки", s_seat, 0.05, 3, 2, 0.05, 0.1, 1);
+                var fSeatD = w.Number("Полочка ниже рундиста на", s_seatDepth, 0, 3, 2, 0.05, 0, 1);
+                var fClear = w.Number("Зазор вокруг рундиста", s_clear, 0, 0.5, 2, 0.01, 0, 0.2);
+                Action pull = () =>
+                {
+                    s_wall = fWall.Value; s_above = fAbove.Value; s_below = fBelow.Value; s_taper = fTaper.Value;
+                    s_seat = fSeat.Value; s_seatDepth = fSeatD.Value; s_clear = fClear.Value;
+                };
+                w.OnInfo(() => { pull(); return string.Format("Камней: {0}. Форма обхвата повторяет рундист: круг, овал, груша, маркиз.", stones.Count); });
+                w.OnPreview(() =>
+                {
+                    pull();
+                    var set = new PreviewSet();
+                    foreach (var s in stones) { var b = Bezel(s, mm, tol); if (b != null) set.Breps.Add(b); }
+                    return set;
+                });
+                if (!w.Run(doc)) return Result.Cancel;
+                pull();
+            }
+
+            int made = 0;
+            foreach (var s in stones)
+            {
+                var b = Bezel(s, mm, tol);
+                if (b != null && doc.Objects.AddBrep(b) != Guid.Empty) made++;
+            }
+            RhinoApp.WriteLine(string.Format("Обхватов: {0} из {1}.", made, stones.Count));
+            doc.Views.Redraw();
+            return made > 0 ? Result.Success : Result.Failure;
+        }
+    }
+}
