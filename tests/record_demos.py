@@ -141,6 +141,62 @@ def view_on(ids=None, direction=Vector3d(-0.6, 1, -0.55), box=None):
     view.Redraw()
 
 
+# ---------------- window capture
+# Frames are taken from the windows themselves (PrintWindow), not from the screen, so another window
+# in front (a chat, a game) does not end up in the video
+import ctypes
+from ctypes import wintypes
+
+_user32 = ctypes.windll.user32
+_user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+_user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+PW_RENDERFULLCONTENT = 2
+
+
+def window_rect(hwnd):
+    r = wintypes.RECT()
+    if not _user32.GetWindowRect(hwnd, ctypes.byref(r)):
+        return None
+    return r.left, r.top, r.right - r.left, r.bottom - r.top
+
+
+def grab_window(hwnd):
+    rect = window_rect(hwnd)
+    if rect is None or rect[2] <= 0 or rect[3] <= 0:
+        return None, None
+    bmp = SD.Bitmap(rect[2], rect[3])
+    g = SD.Graphics.FromImage(bmp)
+    hdc = g.GetHdc()
+    ok = _user32.PrintWindow(hwnd, wintypes.HDC(hdc.ToInt64()), PW_RENDERFULLCONTENT)
+    g.ReleaseHdc(hdc)
+    g.Dispose()
+    if not ok:
+        bmp.Dispose()
+        return None, None
+    return bmp, rect
+
+
+def grab_rhino():
+    # Rhino's main window with the open GoldPlus window pasted where it is on screen
+    main = Rhino.RhinoApp.MainWindowHandle().ToInt64()
+    bmp, rect = grab_window(main)
+    if bmp is None:
+        return None
+    try:
+        w = current_window()
+        handle = w.NativeHandle.ToInt64() if w is not None else 0
+        if handle:
+            sub, srect = grab_window(handle)
+            if sub is not None:
+                g = SD.Graphics.FromImage(bmp)
+                g.DrawImage(sub, srect[0] - rect[0], srect[1] - rect[1])
+                g.Dispose()
+                sub.Dispose()
+    except Exception:
+        pass
+    return bmp
+
+
 # ---------------- recorder
 class Recorder(object):
     def __init__(self, name, title):
@@ -159,13 +215,17 @@ class Recorder(object):
         self.params.Param[0] = SD.Imaging.EncoderParameter(SD.Imaging.Encoder.Quality, System.Int64(88))
 
     def capture(self):
-        main = Rhino.UI.RhinoEtoApp.MainWindow
-        scale = main.Screen.LogicalPixelSize if main.Screen else 1.0
-        b = main.Bounds
-        w, h = int(b.Width * scale), int(b.Height * scale)
-        bmp = SD.Bitmap(w, h)
+        bmp = grab_rhino()
+        if bmp is None:
+            main = Rhino.UI.RhinoEtoApp.MainWindow
+            scale = main.Screen.LogicalPixelSize if main.Screen else 1.0
+            b = main.Bounds
+            bmp = SD.Bitmap(int(b.Width * scale), int(b.Height * scale))
+            g = SD.Graphics.FromImage(bmp)
+            g.CopyFromScreen(int(b.X * scale), int(b.Y * scale), 0, 0, bmp.Size)
+            g.Dispose()
+        w, h = bmp.Width, bmp.Height
         g = SD.Graphics.FromImage(bmp)
-        g.CopyFromScreen(int(b.X * scale), int(b.Y * scale), 0, 0, bmp.Size)
         g.SmoothingMode = SD.Drawing2D.SmoothingMode.AntiAlias
         g.TextRenderingHint = SD.Text.TextRenderingHint.AntiAliasGridFit
         # Command badge, top left
@@ -317,6 +377,193 @@ def d_ring_profile(rec):
         doc.Objects.ModifyAttributes(o, a, True)
     view_on(None, Vector3d(-0.6, 1, -0.35), ring_box)
     rec.hold(2.0, "Готово: шинка в модели")
+
+
+def marks(rec, pts, caption, step=0.7):
+    # Numbered dots where the user would click, shown one by one
+    ids = []
+    rec.caption = caption
+    for i, pt in enumerate(pts):
+        ids.append(doc.Objects.AddTextDot(str(i + 1), pt))
+        rec.hold(step)
+    return ids
+
+
+def unmark(ids):
+    for i in ids:
+        doc.Objects.Delete(i, True)
+    doc.Views.Redraw()
+
+
+def run_plain(macro):
+    Rhino.RhinoApp.ClearCommandHistoryWindow()
+    ok = Rhino.RhinoApp.RunScript(macro, True)
+    log.append({"macro": macro, "ok": bool(ok), "history": (Rhino.RhinoApp.CommandHistoryWindowText or "")[-600:]})
+
+
+def bump_z(x, y, size=12, height=3.0):
+    return height * math.exp(-(x * x + y * y) / (size * 3.0))
+
+
+def d_thickness_at(rec):
+    # One part: a 2 mm block with a 0.5 mm plate sticking out
+    shape = Brep.CreateBooleanUnion([Box(BoundingBox(Point3d(-8, -3, 0), Point3d(0, 3, 2))).ToBrep(),
+                                     Box(BoundingBox(Point3d(0, -3, 0), Point3d(9, 3, 0.5))).ToBrep()], 0.01)[0]
+    thick = add(shape, name="th_part")
+    view_on([thick], Vector3d(-0.5, 1, -0.7))
+    rec.hold(1.0, "Толщина в точке: GP_ThicknessAt")
+    pts = [Point3d(-4, 0, 2), Point3d(4, 0, 0.5), Point3d(7, -1, 0.5)]
+    ids = marks(rec, pts, "Выбираем деталь и кликаем по поверхности — в каждой точке число в мм")
+    unmark(ids)
+    select(thick)
+    run_plain("_-GP_ThicknessAt _MinThickness=0.8 " + " ".join("%g,%g,%g" % (p.X, p.Y, p.Z) for p in pts) + " _Enter")
+    doc.Objects.UnselectAll()
+    rec.hold(2.6, "2 мм — норма, 0.5 мм — красным: тоньше минимума 0.8")
+
+
+def d_closest_distance(rec):
+    stone = add(gem(0, 0, 3, 3.0), name="cd_gem", layer_name="Gems")
+    prong = add(Brep.CreatePipe(LineCurve(Point3d(2.2, 0, -1), Point3d(2.2, 0, 4)), 0.45, False, Rhino.Geometry.PipeCapMode.Round, True, 0.001, 0.01)[0], name="cd_prong")
+    view_on([stone, prong], Vector3d(-0.3, 1, -0.4))
+    rec.hold(1.2, "Минимальное расстояние: GP_ClosestDistance")
+    rec.hold(1.4, "Выбираем камень и крапан")
+    select(stone, prong)
+    rec.hold(0.8)
+    run_plain("_-GP_ClosestDistance")
+    doc.Objects.UnselectAll()
+    rec.hold(2.8, "Линия и число в мм — сколько металла до камня")
+
+
+def d_smart_curve(rec):
+    view_on(None, Vector3d(0, 0.01, -1), BoundingBox(Point3d(-14, -9, 0), Point3d(14, 9, 0)))
+    rec.hold(1.0, "Умная кривая: GP_SmartCurve")
+    pts = [Point3d(-11, -4, 0), Point3d(-5, 5, 0), Point3d(1, -3, 0), Point3d(6, 6, 0), Point3d(11, -2, 0)]
+    ids = marks(rec, pts, "Кликаем точки — плавная кривая идёт через каждую")
+    unmark(ids)
+    run_plain("_-GP_SmartCurve " + " ".join("%g,%g,%g" % (p.X, p.Y, p.Z) for p in pts) + " _Enter")
+    rec.hold(2.4, "Готово: гладкая кривая точно через точки (Undo в команде убирает последнюю)")
+
+
+def d_smart_curve_on_object(rec):
+    bump_mesh("sc_obj", 12, 4.0)
+    view_on(None, Vector3d(-0.4, 1, -0.6))
+    rec.hold(1.0, "Кривая по объекту: GP_SmartCurveOnObject")
+    xy = [(-8, -3), (-4, 4), (0, -2), (4, 5), (8, -1)]
+    pts = [Point3d(x, y, bump_z(x, y, 12, 4.0)) for x, y in xy]
+    ids = marks(rec, pts, "Выбираем объект и кликаем — точки прилипают к поверхности")
+    unmark(ids)
+    before = set(o.Id for o in doc.Objects)
+    run_plain("_-GP_SmartCurveOnObject _-SelName sc_obj " + " ".join("%g,%g,%g" % (p.X, p.Y, p.Z) for p in pts) + " _Enter")
+    # A thin dark line is lost on the mesh wires: show the new curve red and selected
+    for o in doc.Objects:
+        if o.Id not in before and isinstance(o.Geometry, Rhino.Geometry.Curve):
+            a = o.Attributes.Duplicate()
+            a.ColorSource = Rhino.DocObjects.ObjectColorSource.ColorFromObject
+            a.ObjectColor = System.Drawing.Color.FromArgb(230, 30, 30)
+            doc.Objects.ModifyAttributes(o, a, True)
+            doc.Objects.Select(o.Id)
+    doc.Views.Redraw()
+    rec.hold(2.6, "Кривая лежит на объекте — по ней можно ставить камни или делать жгут")
+
+
+def d_select_same_gems(rec):
+    sizes = [2.0, 3.0, 2.0, 2.5, 3.0, 2.0, 2.5, 3.0]
+    ids = []
+    for i, d in enumerate(sizes):
+        ids.append(add(gem(i * 4 - 14, 0, 0, d), name="sg_%d" % i, layer_name="Gems"))
+    view_on(ids, Vector3d(-0.3, 1, -0.9))
+    rec.hold(1.0, "Выбрать камни того же размера: GP_SelectSameGems")
+    rec.hold(1.4, "Кликаем один камень 3 мм как образец")
+    run_plain("_-GP_SelectSameGems _-SelName sg_1")
+    rec.hold(2.8, "Выделены все камни 3 мм — можно сразу заменить, удалить или перекрасить")
+
+
+def plates():
+    a = add(Box(BoundingBox(Point3d(0, 0, 0), Point3d(16, 6, 1))).ToBrep(), name="sp_a")
+    b = add(Box(BoundingBox(Point3d(0, 0, 5), Point3d(16, 6, 6))).ToBrep(), name="sp_b")
+    return a, b
+
+
+def d_support(rec):
+    a, b = plates()
+    view_on([a, b], Vector3d(-0.6, 1, -0.35))
+    rec.hold(1.0, "Опоры для литья и печати: GP_Support")
+    ids = marks(rec, [Point3d(4, 3, 1), Point3d(4, 3, 5)], "Перемычка: две точки на соседних деталях")
+    unmark(ids)
+    run_with_window(rec, "_GP_Support _-SelName sp_a _-SelName sp_b _Enter 4,3,1 4,3,5 _Enter", [
+        (0.3, set_field("Тип", 0), "Окно: перемычка или штырь"),
+        (1.6, set_field("Толщина опоры", 0.8), "Толщина 0.8 мм"),
+        (2.8, set_field("Изгиб перемычки (0 — прямая)", 0.35), "Изгиб — перемычка выгнута дугой"),
+        (4.2, press("ДАЛЕЕ"), "ДАЛЕЕ"),
+    ])
+    rec.hold(1.6, "Перемычка встала — концы утоплены в металл")
+    ids = marks(rec, [Point3d(12, 3, 1), Point3d(12, 3, 5)], "Ещё одна — опоры ставятся подряд")
+    unmark(ids)
+    run_plain("_-GP_Support _-SelName sp_a _-SelName sp_b _Enter _Mode=Bridge 12,3,1 12,3,5 _Enter")
+    rec.hold(1.2)
+    ids = marks(rec, [Point3d(8, 3, 6)], "Штырь: одна точка — растёт по нормали")
+    unmark(ids)
+    run_plain("_-GP_Support _-SelName sp_a _-SelName sp_b _Enter _Mode=Prong _Length=2 8,3,6 _Enter")
+    rec.hold(2.4, "Готово: опоры на слое GP_Supports")
+
+
+def d_sprue(rec):
+    ring = add(band(8.5, 10.0, 2.6), name="sr_ring")
+    view_on(None, Vector3d(-0.6, 1, -0.25), BoundingBox(Point3d(-12, -4, -26), Point3d(12, 4, 11)))
+    rec.hold(1.0, "Литники: GP_Sprue")
+    a = math.radians(32)
+    pts = [Point3d(10 * math.sin(a), 0, -10 * math.cos(a)), Point3d(-10 * math.sin(a), 0, -10 * math.cos(a))]
+    run_with_window(rec, "_GP_Sprue _-SelName sr_ring _Enter " + " ".join("%g,%g,%g" % (p.X, p.Y, p.Z) for p in pts) + " _Enter", [
+        (0.3, None, "Окно: толщина литника у детали и у ствола"),
+        (1.6, set_field("Толщина у детали", 1.3), "У детали 1.3 мм"),
+        (2.8, set_field("Толщина ствола", 4.0), "Ствол 4 мм"),
+        (4.0, press("ДАЛЕЕ"), "Дальше кликаем точки подвода на детали"),
+    ])
+    rec.hold(2.8, "Литники сходятся в ствол под кольцом — одно тело, слой GP_Sprues")
+
+
+def d_gem_cutter(rec):
+    plate = add(Box(BoundingBox(Point3d(-10, -3, -2.4), Point3d(10, 3, 0))).ToBrep(), name="gc_plate")
+    gems = [add(gem(x, 0, 0, d), name="gc_%d" % i, layer_name="Gems") for i, (x, d) in enumerate(((-6, 3.0), (0, 3.6), (6, 3.0)))]
+    view_on([plate] + gems, Vector3d(-0.4, 1, -0.55))
+    rec.hold(1.0, "Каттеры под камни: GP_GemCutter")
+    run_with_window(rec, "_GP_GemCutter _-SelName gc_0 _-SelName gc_1 _-SelName gc_2 _Enter", [
+        (0.3, None, "Окно: каттеры видны сразу под каждым камнем"),
+        (1.8, set_field("Угол павильона, °", 48.0), "Угол павильона 48°"),
+        (3.2, set_field("Ширина (доля от камня)", 0.4), "Отверстие снизу уже"),
+        (4.6, set_field("Высота над рундистом, мм", 2.0), "Место над камнем 2 мм"),
+        (6.0, press("СОЗДАТЬ"), "СОЗДАТЬ"),
+    ])
+    rec.hold(1.4, "Каттеры на слое GP_Cutters")
+    idx = doc.Layers.FindByFullPath("GP_Cutters", -1)
+    cutters = [o for o in doc.Objects if o.Attributes.LayerIndex == idx]
+    diff = Brep.CreateBooleanDifference([doc.Objects.FindId(plate).Geometry], [c.Geometry for c in cutters], 0.001)
+    if diff:
+        doc.Objects.Replace(plate, diff[0])
+        for c in cutters:
+            doc.Objects.Delete(c, True)
+        for g in gems:
+            doc.Objects.Hide(g, True)
+        doc.Views.Redraw()
+        rec.hold(2.2, "Вычитаем из металла — готовые гнёзда с отверстиями")
+        for g in gems:
+            doc.Objects.Show(g, True)
+        doc.Views.Redraw()
+        rec.hold(2.0, "Камни садятся в гнёзда")
+
+
+def d_bezel(rec):
+    stones = [add(gem(-5, 0, 0, 4.0), name="bz_0", layer_name="Gems"), add(gem(5, 0, 0, 3.6, 1.4), name="bz_1", layer_name="Gems")]
+    view_on(stones, Vector3d(-0.4, 1, -0.5), BoundingBox(Point3d(-9, -4, -3), Point3d(9, 4, 2)))
+    rec.hold(1.0, "Обхват под камень: GP_Bezel")
+    run_with_window(rec, "_GP_Bezel _-SelName bz_0 _-SelName bz_1 _Enter", [
+        (0.3, None, "Окно: обхват повторяет форму рундиста — круг и овал"),
+        (1.8, set_field("Толщина стенки", 0.7), "Стенка 0.7 мм"),
+        (3.2, set_field("Сужение книзу (0 — прямой)", 0.3), "Сужение книзу — конический обхват"),
+        (4.6, set_field("Высота над рундистом", 1.0), "Высота над рундистом 1 мм"),
+        (6.0, press("СОЗДАТЬ"), "СОЗДАТЬ"),
+    ])
+    rec.hold(2.6, "Готово: обхваты с полочкой под камень")
 
 
 def d_gems_on_curve(rec):
@@ -884,6 +1131,15 @@ def main():
         ("31_simulation", "GP_Simulation — физика", d_simulation),
         ("32_help", "GP_Help — все команды", d_help),
         ("33_ring_profile", "GP_RingProfile — шинка по профилю", d_ring_profile),
+        ("34_thickness_at", "GP_ThicknessAt — толщина в точке", d_thickness_at),
+        ("35_closest_distance", "GP_ClosestDistance — минимальное расстояние", d_closest_distance),
+        ("36_smart_curve", "GP_SmartCurve — умная кривая", d_smart_curve),
+        ("37_smart_curve_on_object", "GP_SmartCurveOnObject — кривая по объекту", d_smart_curve_on_object),
+        ("38_select_same_gems", "GP_SelectSameGems — камни того же размера", d_select_same_gems),
+        ("39_support", "GP_Support — опоры", d_support),
+        ("40_sprue", "GP_Sprue — литники", d_sprue),
+        ("41_gem_cutter", "GP_GemCutter — каттеры под камни", d_gem_cutter),
+        ("42_bezel", "GP_Bezel — обхват под камень", d_bezel),
     ]
     queue = [d for d in demos if not only or d[0] in only.split(",")]
     return queue
