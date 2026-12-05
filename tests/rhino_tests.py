@@ -813,6 +813,20 @@ def t_live_window():
     return passed, "open=%s pressed=%s bezels=%d x=%s closed=%s undone=%s" % (open_after, pressed, len(bez), x, closed, undone), ""
 
 
+def t_curve_unroll():
+    # One curve: its exact length; two curves with Join: one line of the whole length (53 + 39 = 92)
+    add(LineCurve(Point3d(0, 0, 0), Point3d(53, 0, 0)), name="cu_a")
+    add(LineCurve(Point3d(53, 0, 0), Point3d(53, 39, 0)), name="cu_b")
+    before = set(o.Id for o in doc.Objects)
+    ok1, h1 = run("_-GP_CurveUnroll _Join=No _-SelName cu_a _Enter 0,-20,0")
+    single = [o.Geometry.GetLength() for o in doc.Objects if o.Id not in before and isinstance(o.Geometry, Rhino.Geometry.Curve)]
+    before = set(o.Id for o in doc.Objects)
+    ok2, h2 = run("_-GP_CurveUnroll _Join=Yes _-SelName cu_a _-SelName cu_b _Enter 0,-40,0")
+    joined = [o.Geometry.GetLength() for o in doc.Objects if o.Id not in before and isinstance(o.Geometry, Rhino.Geometry.Curve)]
+    passed = ok1 and ok2 and len(single) == 1 and abs(single[0] - 53) < 1e-6 and len(joined) == 1 and abs(joined[0] - 92) < 1e-6
+    return passed, "single=%s joined=%s" % (single, joined), h1 + h2
+
+
 def t_help_pages():
     # Ctrl+Shift+F1 during a command opens its page: every command's help URL points at an existing help\<command>.html
     plugin = Rhino.PlugIns.PlugIn.Find(System.Guid("fa0c775c-143f-406e-be60-3763d93a96f8"))
@@ -850,7 +864,7 @@ def main():
                t_ring_engrave, t_export_each_stl, t_prong_builder, t_flow_mesh, t_prong_history_and_edit, t_gems_on_curve, t_simulation,
                t_help_pages, t_ring_profile, t_rope, t_cathedral,
                t_support, t_sprue, t_gem_cutter_and_bezel, t_prongs_in_line,
-               t_support_gumball, t_live_window):
+               t_support_gumball, t_live_window, t_curve_unroll):
         test(fn)
     passed = sum(1 for r in results if r.get("passed"))
     results.append({"summary": "%d/%d passed" % (passed, len(results))})

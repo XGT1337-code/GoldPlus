@@ -15,12 +15,15 @@ namespace GoldPlus
     [Guid("b2d76f4a-3e48-4914-a657-e02baefcf0fc")]
     public class GP_CurveUnroll : GoldCommand
     {
+        static bool s_join = false;
+
         public override string EnglishName { get { return "GP_CurveUnroll"; } }
 
         protected override Result RunCommand(RhinoDoc doc, RunMode mode)
         {
             var spacing = new OptionDouble(3.0, 0.0, 10000.0);
             var labels = new OptionToggle(true, "No", "Yes");
+            var join = new OptionToggle(s_join, "No", "Yes");
 
             var go = new GetObject();
             go.SetCommandPrompt("Выберите кривые или рёбра для развёртки");
@@ -36,6 +39,7 @@ namespace GoldPlus
                 go.ClearCommandOptions();
                 go.AddOptionDouble("Spacing", ref spacing);
                 go.AddOptionToggle("Labels", ref labels);
+                go.AddOptionToggle("Join", ref join);
                 var r = go.GetMultiple(1, 0);
                 if (r == GetResult.Option) continue;
                 if (r != GetResult.Object) return go.CommandResult();
@@ -60,16 +64,26 @@ namespace GoldPlus
                 w.Section("Линии");
                 var fSp = w.Number("Расстояние между линиями", spacing.CurrentValue, 0, 10000, 2, 0.5, 0, 10);
                 var fLab = w.Toggle("Подписать длину", labels.CurrentValue);
+                // A shank or outline made of several curves: one line of the whole length
+                var fJoin = w.Toggle("Одной линией — общая длина всех выбранных", crvs.Count > 1 && join.CurrentValue);
                 w.OnInfo(() =>
                 {
                     double total0 = crvs.Sum(c => c.GetLength()) * mmw;
-                    return string.Join("\n", crvs.Select((c, i) => string.Format("Кривая {0}: {1:0.00} мм", i + 1, c.GetLength() * mmw)))
-                        + (crvs.Count > 1 ? string.Format("\nВсего: {0:0.00} мм", total0) : "");
+                    if (crvs.Count == 1) return string.Format("Длина: {0:0.00} мм", total0);
+                    return string.Format("Выбрано кривых: {0}. ОБЩАЯ ДЛИНА: {1:0.00} мм\n", crvs.Count, total0)
+                        + string.Join("\n", crvs.Select((c, i) => string.Format("  кривая {0}: {1:0.00} мм", i + 1, c.GetLength() * mmw)));
                 });
                 w.OnPreview(() =>
                 {
                     var set = new PreviewSet();
                     var o = sel.IsValid ? new Point3d(sel.Min.X, sel.Min.Y, sel.Min.Z) - cp.YAxis * (5 / mmw) : cp.Origin;
+                    if (fJoin.Value)
+                    {
+                        double all = crvs.Sum(c => c.GetLength());
+                        set.Curves.Add(new LineCurve(o, o + cp.XAxis * all));
+                        if (fLab.Value) set.Dots.Add(new TextDot(string.Format("{0:0.##} мм", all * mmw), o + cp.XAxis * (all / 2)));
+                        return set;
+                    }
                     for (int i = 0; i < crvs.Count; i++)
                     {
                         var a = o - cp.YAxis * fSp.Value * i;
@@ -82,7 +96,9 @@ namespace GoldPlus
                 if (!w.Run(doc)) return Result.Cancel;
                 spacing = new OptionDouble(fSp.Value, 0.0, 10000.0);
                 labels = new OptionToggle(fLab.Value, "No", "Yes");
+                join = new OptionToggle(fJoin.Value, "No", "Yes");
             }
+            s_join = join.CurrentValue;
 
             Point3d basePt;
             var rc = RhinoGet.GetPoint("Точка начала линий", false, out basePt);
@@ -92,6 +108,16 @@ namespace GoldPlus
             plane.Origin = basePt;
             double mm = Util.ToMm(doc);
             double total = 0;
+            if (s_join && go.ObjectCount > 1)
+            {
+                for (int i = 0; i < go.ObjectCount; i++) { var c = go.Object(i).Curve(); if (c != null) total += c.GetLength(); }
+                var end = plane.Origin + plane.XAxis * total;
+                doc.Objects.AddLine(plane.Origin, end);
+                if (labels.CurrentValue) doc.Objects.AddTextDot(string.Format("{0:0.##} мм", total * mm), (plane.Origin + end) / 2);
+                RhinoApp.WriteLine("Общая длина {0} кривых: {1:0.###} мм", go.ObjectCount, total * mm);
+                doc.Views.Redraw();
+                return Result.Success;
+            }
 
             for (int i = 0; i < go.ObjectCount; i++)
             {
