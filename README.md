@@ -1,0 +1,54 @@
+# GoldPlus
+
+Jewelry design tools for **Rhino 8**: 39 commands with dark, live-preview windows, a toolbar, and help pages for each command.
+It runs next to Grasshopper Gold and changes nothing in it.
+
+Описание на русском: [README.ru.md](README.ru.md)
+
+![Toolbar icons](docs/icons.png)
+
+## What it does
+
+| Area | Commands |
+|---|---|
+| **Rings** | ring size circle (RU / EU / US), size of an existing ring, ring blank (circle + its unrolled length), bracelet / shank resizer, cathedral shank, **shank from a library of 126 cross-section profiles**, engraving along the inside of a ring |
+| **Gems** | gems along a curve (round, oval, pear, marquise, princess, emerald), prong builder (3–64 prongs, e.g. 12-prong Georgian setting), editing prongs and gem sets after saving (`GP_Edit`, History), prong guide points, gem report in carats, gem collision check |
+| **Curves** | unroll curves to straight lines with length in mm, smart curve (also snapped to a surface), flow along a curve on an object, twisted rope, chain, milgrain |
+| **Placement** | flow from mesh to mesh with History, physics drop/hang simulation, drop to surface, scatter, rotate / scale each object |
+| **Checks** | thickness at a point, thin spots for casting, closest distance, metal weight in all alloys |
+| **Tools** | 3D text on an object, shell (hollowing cutter with metal savings), shrink-wrap cover, select similar, OBJ / per-object STL export, flip & rotate for drawings |
+
+Every window keeps the viewport live: you can rotate, pan and zoom while it is open.
+`Ctrl+Shift+F1` during a GoldPlus command opens its help page with a short video (F1 stays Rhino's own help).
+
+| Prong builder | Gems on a curve |
+|---|---|
+| ![Prong builder window](docs/prong_builder.png) | ![Gems on curve window](docs/gems_on_curve.png) |
+
+| Shank from a profile library | Rope: one closed solid with flat ends |
+|---|---|
+| ![Ring profile window](docs/ring_profile.jpg) | ![Rope](docs/rope.png) |
+
+## Build
+
+Only Rhino 8 for Windows is needed; the plug-in is compiled with the C# compiler that ships with Windows.
+
+```powershell
+.\build.ps1
+```
+
+This produces `bin\GoldPlus.rhp`, the toolbar `bin\GoldPlus.rui` and the help pages in `bin\help`.
+Drag `GoldPlus.rhp` into Rhino 8 to install; the toolbar opens on its own.
+
+## Repository layout
+
+- `src/` — the plug-in (RhinoCommon + Eto, C# 5)
+- `toolbar/` — command list with tooltips (`commands.tsv`), SVG icon sheet and the toolbar generator
+- `help/` — help page templates (built into `bin/help` together with the videos)
+- `tests/` — Rhino test suite (`rhino_tests.py`) and the scripted demo recorder used for the help videos
+- `matrix9/` — the length measure as a standalone script for Matrix 9 (Rhino 5), with a drag-and-drop installer
+
+## Notes
+
+GoldPlus is an independent project, written from scratch. It contains no code from Grasshopper Gold, Matrix or Rhino.
+Compiled binaries, demo videos and recorded frames are not part of this repository.

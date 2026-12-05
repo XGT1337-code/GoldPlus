@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RhinoUI major_ver="2" minor_ver="0" guid="85af8229-fde6-5eb2-a8be-a83993148e8f" localize="False" default_language_id="1033">
+  <extend_rhino_menus />
+  <menus />
+  <tool_bar_groups>
+    <tool_bar_group guid="cda08ac0-22fa-5c51-ae48-2acf7bad023a" dock_bar_guid32="00000000-0000-0000-0000-000000000000" dock_bar_guid64="7148dd42-8ede-5dc5-a4a6-5c1b273e4573" active_tool_bar_group="a3b0f013-5c86-5e96-a9f5-e480ffe23df3" single_file="True" hide_single_tab="True" point_floating="300,200">
+      <text><locale_1033>GoldPlus</locale_1033></text>
+      <tool_bar_group_item guid="a3b0f013-5c86-5e96-a9f5-e480ffe23df3" major_version="1" minor_version="1">
+        <text><locale_1033>GoldPlus</locale_1033></text>
+        <tool_bar_id>78c8cf0d-36d8-5f8b-9732-1da0b29244ba</tool_bar_id>
+      </tool_bar_group_item>
+    </tool_bar_group>
+  </tool_bar_groups>
+  <tool_bars>
+    <tool_bar guid="78c8cf0d-36d8-5f8b-9732-1da0b29244ba">
+      <text><locale_1033>GoldPlus</locale_1033></text>
+      <tool_bar_item guid="40f69ac3-1bdc-51ca-9dbc-974326387244" display_style_from_parent="True">
+        <left_macro_id>b0f0bf7d-7be6-5562-8012-0a8823d08cb9</left_macro_id>
+      </tool_bar_item>
+    </tool_bar>
+  </tool_bars>
+  <macros>
+    <macro_item guid="b0f0bf7d-7be6-5562-8012-0a8823d08cb9" bitmap_id="12a310db-52b9-5ec4-9e1e-41c43d7e7a13">
+      <text><locale_1033>Length</locale_1033></text>
+      <tooltip><locale_1033>GoldPlus Length: length of curves and edges in mm, laid out as straight lines</locale_1033></tooltip>
+      <help_text><locale_1033>GoldPlus Length: length of curves and edges in mm, laid out as straight lines</locale_1033></help_text>
+      <button_text><locale_1033>Length</locale_1033></button_text>
+      <script>! _-RunPythonScript C:\GoldPlus\gp_length.py</script>
+    </macro_item>
+  </macros>
+  <bitmaps>
+    <small_bitmap item_width="16" item_height="16">
+      <bitmap_item guid="12a310db-52b9-5ec4-9e1e-41c43d7e7a13" index="0" />
+      <bitmap>iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAACXBIWXMAABBNAAAQTQAQizF2AAAAAXNSR0IB2cksfwAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAAAhZJREFUeJy1Uk9Ik2EY/z3v++XQMjMpaJtb2cHLNnfqoP2BqJOI0KWCqFbbrFMm1CEIPHQ1usXmoI51iSChOhgFURCCcy2VIMltDgmbQ6bBvr3fE9839idldoh+h4f3+fP7Pe/z8BD+Edp/EXAEZ5xSIAiG3woQ4spAbCnWk9lWwHFxrkPaivdBuECAYEIaDCJgUArcdYdmHrFGt1IPfatbBByhpF+iOEmEncx8h4GJ1Lj/i5lzBj/7BBn9AEZJ8YArFD9ZyWmmcV1JdBGp1wBLg+TRdNQ7ZcbPXRruZ8H0NOadAJBwDyXego2XBJq0h5NHslFPyhIgzRhhQC9BnMhGvPOVX5FEN5kbAEwBLEZ8H11DyV5i9UZjNQJg2BLQ0TzaVNTvZR97lv+29VTEM3vwctJfMqReHSEb7V7ZXDgQDreQjgMMkPl+EY1uVHLf6xppjTqZhPOBGx2Vd6M6zR741Ck1W196vOfJ5mSp0H6tEbEzGD+rlPygSWFrI8D36sHpLgg6ZihD1MreWzbQe6oakU1CKZ3fXZ+l3Sx41hphr7Fgb2spnnG5na3MhnU5ZRCYy5dU84F0aqlvj1p49lMeLu+gQPtW5xNz08upxePMBLBVW0OdL4g5l9+YWsf+XHWJRWr9lc/8GMyt7Dik+A/qFug6IKX+TW/fddsSSK/Jr47m9bGbz5EH9OntyPVwXtXGMmtc+A2CE9GtsX69vQAAAABJRU5ErkJggg==</bitmap>
+    </small_bitmap>
+    <normal_bitmap item_width="24" item_height="24">
+      <bitmap_item guid="12a310db-52b9-5ec4-9e1e-41c43d7e7a13" index="0" />
+      <bitmap>iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACXBIWXMAABBNAAAQTQAQizF2AAAAAXNSR0IB2cksfwAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAAAwNJREFUeJzllV1IU2EYx//POWdaKpmRlTM3gr6wdAaCQvZJlETd9KlBUSs3jFToog+9aBBRkUQWBG1pQWRZ3XVRF1JG3RSJbWZUYm3LzyhMY23LnfPEWU5czY9mXfWHc573PM/7/H+cA897CP9Y0v8BSDW/NEisLAKzFsSsKNTJEFraL2c4JgRIMzdnE8sniOW1wQT9vAmCGhXoTfb7kLncVZ3V9GeAktZYnc97hlgpUQ0Z+EzgxwC1qWVmzAWwjAj5EClfZ7Kfd8fGHcKFef4xAVqTY6Hk89whokUM9DLo+HcvW3uuZXmG75u50x4/aRKKAa4golKd/9tqxfxqU/ul9NYRAfq9L5aAlQcgmsrAE4Jmm9ua3hXpJXuuGVRgpXZPc51GUm4RIVdUvj/T7XOscV/ObPwNkGp6sYqZ7hIhnsFWt9ZQDAspw00LjWUn1XijpupoKNd5JeMDtnKefqrdCiIjiBtmFzk2tNsyH4UBRODWoHldJPNBzQMT41fdJtll4SJdhyORCJtFcB2AWeGfiIWLTKx1vzUUwxrRfHRZSHGv5AL9fLuVAWcoPQRw2zKPYaJqoICrAcboJ5mJCSz/Scu4ATuMZacAbFHnYoexzFlbU3XkrwLm65LK37i+5KjrBfqk8vH2BQGp++y5moDodF5d3D3SRovFomzdvb8wtB7NNM34WsuSP63dangaBIjEB1iSHwKotmxEXEIC4iJ2+i8G1JBTiOmRykIAnoO34RUk/3oGrwDwE0AgkQUSz5uSDyROmbadQdMQhRiB3nNF/bVnwTIxieGTHGiakzI7edfq/FVa9dBUpyksMoOIfs//Uq+/91CX0mG/3i1mIQwQg6/xkyVlxsf3r4LHZWQXAESj1idLcnKM3J+gHg1hAJeU1/LuXcWDrq5PegLFYlhvSGM+E/s83gGXM2ZpiwAsDwMoELj0at+60wWabIXEKYhG5Os7WotGnUkwh8ghQCOIgz+TwzcHngMDUfkPiYU2kJIwBHDZDJUTcwyX25ZZD0C98ANgUjRd980sTwAAAABJRU5ErkJggg==</bitmap>
+    </normal_bitmap>
+    <large_bitmap item_width="32" item_height="32">
+      <bitmap_item guid="12a310db-52b9-5ec4-9e1e-41c43d7e7a13" index="0" />
+      <bitmap>iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAABBNAAAQTQAQizF2AAAAAXNSR0IB2cksfwAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAAABGdBTUEAALGPC/xhBQAABBdJREFUeJztVl1MHFUU/s7MLMgiFmzagsAsNhYDlF2alNSXRmJRS4jWRAltExMo+2NM+AmGmPhiHxpTG2uQh0Z2lwpJq2m2iU0b/yqkiX8hNtbdKWxDYxp3l22xD9qGBQrszDEjbFjW7UpxqdH4Pdxzztxz7/fde2fmHsI/DOl/AfjXHkHDSEZhLsp1N3wLfni2zq2tgAYWTXkjuxnqywTsYFZNRCC9S84Fk90bANOwKmBgvMB8HgdJS4+AGpZMpcrrYKUVwKZFTtCCifkEUAkIJSJjrxz2XYfN2xO8ZXkHHlJXLaDQ6iuSSPEAeGKRFwxoYHwJoh+h8Q8LCng7CNvA9LQuhogeAXBYzlXqye5vDDjLb9yzgCKbUieAT4Dw8CJxBIBb1XA07LaMJ6Sf1puCFr/JIM53gtFChGwi7ATP+WSbsj/oMg+uWECxw9tIGn8UO2MAnwtzYvPP/VsnUu3Yjb7yAID2ole8RwSNBgjYBaINAH9RbFdeDDnNZ/5SQLFdeYE07aROzuBpZuoKuSzHkhHuP9BRq9sPj3cvW934+1VhALWy3ddGjLeJ8ACgeUxWZU/Abf70rgJkm1KrJxKRqG85gZ4MuiyXUizavWhLknUGnZaeQqvve5F4iEBGEH8s25T6+OOQYk5J00g+Qz0HkMTgGai8O9C3LRW5jgwGc6qEsNsyXOxQ6oj5PAiZgHZ2o/Xyozfdlb8sExCVeKMAZBLjDjM9G+qr+hZpQqjX/JXs8NUT4xMwMjJZ2wBguYBxd6UiW5VqEGWG3JXfIc0I9lqGZLu3ljRMBfssI0nfgaDbvPBdrxGCzqpv/huXUWNTe7VAdIRZH0/Y19xxQQNeO/VB96X7IuBU/3sX9zW3jxFRjR4zw7ca8lUL0JFjmGmNRLPKFv2u1c4jxRz5gLI5eNx8baUDnU7nfEPTq40x/15I47kkvTFZL5dB0PyFNu/jYVfV1ZVO5Ok/lvJuSIZELkl/qInIFhgQWcjR44PPwWg0Zj5FoigiDWCCKs1ND3V6MJPIJSUmu9pMh27/9mvXYxWWm9OR21npEPDgQ+umryre/N629YcPzeJsfJ8UH5RHT2+evTPVam216f/4Iv02Zma9wgCD8Tfi9TtrqnHSdaKjLHpGGTM8n1xAfnS0urQ8H5GJMawFSrds4sJR344x3EXAhFRx8Yp/0JGXY1xaQRqtfzRE18W9w/GcUnzgl1669sz8u90Xvh59Iyc7Y0KNall/1ETxF24sTrQp+kVRmJmcmiswSOJRv2FPQOClgllK3KbOgcibPXV4azIa3QWDKCAN0KKqmrdudtDhxHyxA9v/tAOCiikIgErapB63fYZZYHZZ6ZQuJHJJehNwV14pahndEu6r+GktSOORyLVUkNwH8mRcvwNWj8xP+UwpNAAAAABJRU5ErkJggg==</bitmap>
+    </large_bitmap>
+  </bitmaps>
+  <scripts />
+</RhinoUI>

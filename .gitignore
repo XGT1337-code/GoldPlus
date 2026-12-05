@@ -1,0 +1,11 @@
+# Build output (build.ps1) and archives
+bin/
+*.rar
+*.zip
+
+# Demo videos and everything the Rhino test / demo runs write
+videos/
+tests/frames/
+tests/shots/
+tests/stl_out/
+tests/*.json
