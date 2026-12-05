@@ -403,7 +403,13 @@ namespace GoldPlus
         public void Button(string text, Action click)
         {
             var b = new GoldButton(text, false, 160, 32);
-            b.Click += (s, e) => { click(); Refresh(); };
+            b.Click += (s, e) =>
+            {
+                uint undo = m_host != null ? m_doc.BeginUndoRecord(text) : 0;
+                try { click(); }
+                finally { if (undo != 0) m_doc.EndUndoRecord(undo); }
+                Refresh();
+            };
             m_buttons[text] = b;
             m_layout.AddRow(b);
         }
@@ -477,6 +483,134 @@ namespace GoldPlus
             }
         }
 
+        // ---------------- live mode
+        // The window stays open while the command ends, so Rhino is not frozen: objects can be selected, moved,
+        // edited with the gumball or any command, and the preview follows the model. The main button calls
+        // commit (it must read the model again), as one undo step.
+        Form m_host;
+        Func<Rhino.Commands.Result> m_commit;
+        UITimer m_watch;
+        bool m_dirty;
+        public static bool LiveEnabled { get { return Environment.GetEnvironmentVariable("GP_NOLIVE") == null; } }
+
+        // The handle of the window on screen (the live window when there is one), for recorded demos
+        public IntPtr WindowHandle { get { return m_host != null ? m_host.NativeHandle : NativeHandle; } }
+
+        public void Place(int x, int y)
+        {
+            if (m_host != null) m_host.Location = new Eto.Drawing.Point(x, y);
+            else Location = new Eto.Drawing.Point(x, y);
+        }
+
+        public int WindowWidth { get { return m_host != null ? m_host.Width : Width; } }
+
+        public Rhino.Commands.Result RunLive(RhinoDoc doc, Func<Rhino.Commands.Result> commit, string primary = "СОЗДАТЬ", string secondary = "Отмена")
+        {
+            if (!LiveEnabled) return Run(doc, primary, secondary) ? commit() : Rhino.Commands.Result.Cancel;
+            if (Current != null && Current.m_host != null) Current.CloseLive();
+            m_doc = doc;
+            m_commit = commit;
+            m_conduit = new PreviewConduit();
+            if (m_preview != null && !m_live)
+                Button("Предпросмотр", () => { try { ShowPreview(); } catch (Exception ex) { m_info.Text = "Ошибка: " + ex.Message; } });
+            m_layout.AddRow(m_info);
+            var main = new GoldButton(primary, true, 150, 38);
+            main.Click += (s, e) => Commit();
+            m_buttons[primary] = main;
+            var row = new TableRow();
+            row.Cells.Add(new TableCell(null, true));
+            if (!string.IsNullOrEmpty(secondary))
+            {
+                var cancel = new GoldButton(secondary, false, 100, 38);
+                cancel.Click += (s, e) => CloseLive();
+                m_buttons[secondary] = cancel;
+                row.Cells.Add(cancel);
+            }
+            row.Cells.Add(main);
+            m_layout.AddRow(new TableLayout { Spacing = new Size(8, 0), Rows = { row } });
+            m_host = new Form { Owner = Rhino.UI.RhinoEtoApp.MainWindow, ShowInTaskbar = false, Minimizable = false, Maximizable = false };
+            GoldUI.Style(m_host, Title);
+            m_host.Content = m_layout;
+            m_host.Closed += (s, e) => Detach();
+            RhinoDoc.ReplaceRhinoObject += OnReplace;
+            RhinoDoc.AddRhinoObject += OnModel;
+            RhinoDoc.DeleteRhinoObject += OnModel;
+            RhinoDoc.UndeleteRhinoObject += OnModel;
+            RhinoDoc.CloseDocument += OnClosing;
+            m_watch = new UITimer { Interval = 0.2 };
+            m_watch.Elapsed += (s, e) =>
+            {
+                // Recalculate once the model has settled (not in the middle of someone else's command)
+                if (!m_dirty || Rhino.Commands.Command.InCommand()) return;
+                m_dirty = false;
+                Refresh();
+            };
+            m_watch.Start();
+            Refresh();
+            Current = this;
+            m_host.Show();
+            return Rhino.Commands.Result.Success;
+        }
+
+        void OnModel(object sender, Rhino.DocObjects.RhinoObjectEventArgs e) { m_dirty = true; }
+
+        void OnReplace(object sender, Rhino.DocObjects.RhinoReplaceObjectEventArgs e) { m_dirty = true; }
+
+        void OnClosing(object sender, DocumentEventArgs e) { CloseLive(); }
+
+        void Commit()
+        {
+            uint undo = m_doc.BeginUndoRecord(Title);
+            Rhino.Commands.Result result;
+            try
+            {
+                // Our own additions must not trigger another preview pass
+                RhinoDoc.AddRhinoObject -= OnModel;
+                RhinoDoc.ReplaceRhinoObject -= OnReplace;
+                RhinoDoc.DeleteRhinoObject -= OnModel;
+                result = m_commit();
+            }
+            catch (Exception ex)
+            {
+                result = Rhino.Commands.Result.Failure;
+                m_info.Text = "Ошибка: " + ex.Message;
+            }
+            finally
+            {
+                m_doc.EndUndoRecord(undo);
+            }
+            if (result == Rhino.Commands.Result.Success || result == Rhino.Commands.Result.Nothing) CloseLive();
+            else
+            {
+                RhinoDoc.AddRhinoObject += OnModel;
+                RhinoDoc.ReplaceRhinoObject += OnReplace;
+                RhinoDoc.DeleteRhinoObject += OnModel;
+            }
+            m_doc.Views.Redraw();
+        }
+
+        void CloseLive()
+        {
+            if (m_host == null) return;
+            var host = m_host;
+            Detach();
+            try { host.Close(); } catch { }
+        }
+
+        void Detach()
+        {
+            RhinoDoc.ReplaceRhinoObject -= OnReplace;
+            RhinoDoc.AddRhinoObject -= OnModel;
+            RhinoDoc.DeleteRhinoObject -= OnModel;
+            RhinoDoc.UndeleteRhinoObject -= OnModel;
+            RhinoDoc.CloseDocument -= OnClosing;
+            if (m_watch != null) { m_watch.Stop(); m_watch = null; }
+            if (m_conduit != null) m_conduit.Enabled = false;
+            if (Current == this) Current = null;
+            m_host = null;
+            if (m_doc != null) m_doc.Views.Redraw();
+        }
+
         // Demo driver: set a field by its caption, press a button by its text
         public bool SetField(string caption, object value)
         {
@@ -506,7 +640,7 @@ namespace GoldPlus
             w.Section("Результат");
             w.AddControl(l);
             if (!string.IsNullOrEmpty(note)) w.Note(note);
-            w.Run(RhinoDoc.ActiveDoc, "Закрыть", null);
+            w.RunLive(RhinoDoc.ActiveDoc, () => Rhino.Commands.Result.Success, "Закрыть", null);
         }
     }
 }

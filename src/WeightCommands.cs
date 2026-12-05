@@ -196,8 +196,7 @@ namespace GoldPlus
                     }
                     return set;
                 });
-                w.Run(doc, "Закрыть", null);
-                s_stone = stone.Index;
+                return w.RunLive(doc, () => { s_stone = stone.Index; return Result.Success; }, "Закрыть", null);
             }
             return Result.Success;
         }

@@ -132,17 +132,19 @@ namespace GoldPlus
                     if (b != null) set.Breps.Add(b);
                     return set;
                 });
-                if (!w.Run(doc)) return Result.Cancel;
-                pull();
-                var made = Build(mm, tol);
-                if (made == null)
+                return w.RunLive(doc, () =>
                 {
-                    RhinoApp.WriteLine("Шинка не построилась, проверьте параметры.");
-                    return Result.Failure;
-                }
-                doc.Objects.AddBrep(made);
-                doc.Views.Redraw();
-                return Result.Success;
+                    pull();
+                    var made = Build(mm, tol);
+                    if (made == null)
+                    {
+                        RhinoApp.WriteLine("Шинка не построилась, проверьте параметры.");
+                        return Result.Failure;
+                    }
+                    doc.Objects.AddBrep(made);
+                    doc.Views.Redraw();
+                    return Result.Success;
+                });
             }
 
             Guid id = Guid.Empty;

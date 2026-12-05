@@ -147,6 +147,8 @@ namespace GoldPlus
             doc.Objects.UnselectAll();
 
             var gems = objects.Select(GirdleFinder.Find).Where(g => g != null).ToList();
+            // Stones and metal as they are in the model now (worked out again only when they change)
+            var gemsLive = new LiveCache<List<Girdle>>(doc, objects.Select(o => o.Id), objs => objs.Select(GirdleFinder.Find).Where(g => g != null).ToList());
             if (gems.Count < 2)
             {
                 RhinoApp.WriteLine("Нужно минимум два замкнутых камня.");
@@ -161,7 +163,12 @@ namespace GoldPlus
             gs.AcceptNothing(true);
             gs.EnablePreSelect(false, true);
             var sr = gs.Get();
-            if (sr == GetResult.Object) surface = Util.SnapTarget(gs.Object(0).Object());
+            LiveCache<GeometryBase> surfLive = null;
+            if (sr == GetResult.Object)
+            {
+                surface = Util.SnapTarget(gs.Object(0).Object());
+                surfLive = new LiveCache<GeometryBase>(doc, new[] { gs.Object(0).ObjectId }, objs => objs.Count > 0 ? Util.SnapTarget(objs[0]) : null);
+            }
             else if (sr != GetResult.Nothing) return gs.CommandResult();
             doc.Objects.UnselectAll();
 
@@ -177,27 +184,35 @@ namespace GoldPlus
                 var gapF = w.Number("Макс. зазор между камнями, мм", s_maxGap, 0, 20, 2, 0.05, 0, 2);
                 var linesF = w.Toggle("Линии-направляющие к центрам камней", s_lines);
                 var clearF = w.Toggle("Удалить старые точки", s_clear);
+                Func<GeometryBase> surfNow = () => surfLive != null ? surfLive.Get() : null;
                 w.OnInfo(() =>
                 {
-                    var r = Compute(gems, kind.Index, gapF.Value / mm, surface, mm);
+                    var r = Compute(gemsLive.Get(), kind.Index, gapF.Value / mm, surfNow(), mm);
                     return string.Format("Камней: {0}, соседних пар: {1}, точек под крапана: {2}.\nСлой {3}; ставь крапана привязкой Point.",
-                        gems.Count, r.Pairs, r.Points.Count, LayerName);
+                        gemsLive.Get().Count, r.Pairs, r.Points.Count, LayerName);
                 });
                 w.OnPreview(() =>
                 {
-                    var r = Compute(gems, kind.Index, gapF.Value / mm, surface, mm);
+                    var r = Compute(gemsLive.Get(), kind.Index, gapF.Value / mm, surfNow(), mm);
                     var set = new PreviewSet();
                     foreach (var pt in r.Points) set.Points.Add(pt.Item1);
                     if (linesF.Value) foreach (var l in r.Lines) set.Curves.Add(new LineCurve(l));
                     return set;
                 });
-                if (!w.Run(doc, "ПОСТАВИТЬ ТОЧКИ")) return Result.Cancel;
-                s_mode = kind.Index;
-                s_maxGap = gapF.Value;
-                s_lines = linesF.Value;
-                s_clear = clearF.Value;
+                return w.RunLive(doc, () =>
+                {
+                    s_mode = kind.Index;
+                    s_maxGap = gapF.Value;
+                    s_lines = linesF.Value;
+                    s_clear = clearF.Value;
+                    return Place(doc, gemsLive.Get(), surfNow(), mm);
+                }, "ПОСТАВИТЬ ТОЧКИ");
             }
+            return Place(doc, gems, surface, mm);
+        }
 
+        static Result Place(RhinoDoc doc, List<Girdle> gems, GeometryBase surface, double mm)
+        {
             var res = Compute(gems, s_mode, s_maxGap / mm, surface, mm);
             int layer = Util.EnsureLayer(doc, LayerName, Color.FromArgb(230, 0, 160));
             if (s_clear)

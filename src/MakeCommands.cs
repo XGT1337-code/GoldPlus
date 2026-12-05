@@ -105,6 +105,9 @@ namespace GoldPlus
             s_width = width.CurrentValue;
             s_wire = wire.CurrentValue;
             s_twist = twist.CurrentValue;
+            // The paths as they are in the model now (they may be edited while the window is open)
+            var pathRefs = LiveRef.From(curves);
+            Func<List<Curve>> paths = () => pathRefs.Select(r => r.Curve(doc)).Where(c => c != null).ToList();
             if (mode == RunMode.Interactive)
             {
                 double mmw = Util.ToMm(doc);
@@ -129,9 +132,8 @@ namespace GoldPlus
                     var list = new List<Transform>();
                     double pitch2 = (fLen.Value - fWire.Value) / mmw;
                     bool even = Math.Abs(Math.Abs(fTwist.Value) - 90) < 1e-6;
-                    foreach (var co in curves)
+                    foreach (var crv in paths())
                     {
-                        var crv = (Curve)co.Geometry;
                         List<double> ps;
                         Blocks.Spaced(crv, pitch2, even, out ps);
                         for (int i = 0; i < ps.Count; i++)
@@ -168,12 +170,20 @@ namespace GoldPlus
                     }
                     return set;
                 });
-                if (!win.Run(doc)) return Result.Cancel;
-                s_length = fLen.Value;
-                s_width = shape.Index == 1 ? fLen.Value : fWid.Value;
-                s_wire = fWire.Value;
-                s_twist = fTwist.Value;
+                return win.RunLive(doc, () =>
+                {
+                    s_length = fLen.Value;
+                    s_width = shape.Index == 1 ? fLen.Value : fWid.Value;
+                    s_wire = fWire.Value;
+                    s_twist = fTwist.Value;
+                    return Make(doc, paths());
+                });
             }
+            return Make(doc, paths());
+        }
+
+        static Result Make(RhinoDoc doc, List<Curve> paths)
+        {
             if (s_wire * 2 >= Math.Min(s_length, s_width))
             {
                 RhinoApp.WriteLine("Проволока слишком толстая для такого звена: внутри звена не остаётся места.");
@@ -194,9 +204,8 @@ namespace GoldPlus
             double pitch = lc;
             var up = Util.ActiveCPlane(doc).ZAxis;
             int total = 0;
-            foreach (var co in curves)
+            foreach (var crv in paths)
             {
-                var crv = (Curve)co.Geometry;
                 List<double> parms;
                 Blocks.Spaced(crv, pitch, Math.Abs(s_twist - 90) < 1e-6 || Math.Abs(s_twist + 90) < 1e-6, out parms);
                 var ids = new List<Guid>();
@@ -260,8 +269,9 @@ namespace GoldPlus
             if (mode == RunMode.Interactive)
             {
                 double mmw = Util.ToMm(doc);
-                var crvs = new List<Curve>();
-                for (int i = 0; i < go.ObjectCount; i++) { var c = go.Object(i).Curve(); if (c != null) crvs.Add(c.DuplicateCurve()); }
+                var refs = new List<LiveRef>();
+                for (int i = 0; i < go.ObjectCount; i++) refs.Add(LiveRef.From(go.Object(i)));
+                Func<List<Curve>> liveCurves = () => refs.Select(r => r.Curve(doc)).Where(c => c != null).ToList();
                 var w = new GoldWindow("мильгрейн", "Мильгрейн");
                 w.Section("Шарики, мм");
                 var fDia = w.Number("Диаметр шарика", s_diameter, 0.05, 20, 2, 0.05, 0.2, 1.5);
@@ -271,7 +281,7 @@ namespace GoldPlus
                     var pts = new List<Point3d>();
                     double dd = fDia.Value / mmw, st = (fDia.Value - fOver.Value) / mmw;
                     if (st <= doc.ModelAbsoluteTolerance) return pts;
-                    foreach (var c0 in crvs)
+                    foreach (var c0 in liveCurves())
                     {
                         var c = c0;
                         if (!c.IsClosed)
@@ -300,10 +310,15 @@ namespace GoldPlus
                     }
                     return set;
                 });
-                if (!w.Run(doc)) return Result.Cancel;
-                s_diameter = fDia.Value;
-                s_overlap = fOver.Value;
+                return w.RunLive(doc, () => { s_diameter = fDia.Value; s_overlap = fOver.Value; return Beads(doc, liveCurves()); });
             }
+            var picked = new List<Curve>();
+            for (int i = 0; i < go.ObjectCount; i++) { var c = go.Object(i).Curve(); if (c != null) picked.Add(c.DuplicateCurve()); }
+            return Beads(doc, picked);
+        }
+
+        static Result Beads(RhinoDoc doc, List<Curve> curves)
+        {
             double mm = Util.ToMm(doc);
             double d = s_diameter / mm;
             double step = (s_diameter - s_overlap) / mm;
@@ -318,11 +333,9 @@ namespace GoldPlus
             if (def < 0) return Result.Failure;
 
             int total = 0;
-            for (int i = 0; i < go.ObjectCount; i++)
+            foreach (var picked in curves)
             {
-                var crv = go.Object(i).Curve();
-                if (crv == null) continue;
-                crv = crv.DuplicateCurve();
+                var crv = picked.DuplicateCurve();
                 // Open curves: beads stay inside the ends
                 if (!crv.IsClosed)
                 {
@@ -452,17 +465,31 @@ namespace GoldPlus
                     s_reverse = reverse.Value;
                 };
                 w.OnInfo(() => { pull(); return "Буквы изгибаются вдоль кривой и уходят в металл по нормали поверхности."; });
+                // Ring and curve are read from the model again: they may be moved or edited while the window is open
+                var ringL = LiveRef.From(ringRef);
+                var pathL = LiveRef.From(curveRef);
+                double at = s0;
+                Func<RhinoObject> ringNow = () => ringL.Object(doc);
                 w.OnPreview(() =>
                 {
                     pull();
                     var set = new PreviewSet();
-                    var b = Bent(doc, path, target, s0);
+                    var r = ringNow();
+                    var pth = pathL.Curve(doc);
+                    if (r == null || pth == null) return set;
+                    var b = Bent(doc, pth, Util.SnapTarget(r), at);
                     if (b != null) set.Breps.AddRange(b);
                     return set;
                 });
-                if (!w.Run(doc)) return Result.Cancel;
-                pull();
-                bent = Bent(doc, path, target, s0);
+                return w.RunLive(doc, () =>
+                {
+                    pull();
+                    var r = ringNow();
+                    var pth = pathL.Curve(doc);
+                    if (r == null || pth == null) return Result.Failure;
+                    var tgt = Util.SnapTarget(r);
+                    return Finish(doc, r, tgt, Bent(doc, pth, tgt, at));
+                });
             }
             else
             {
@@ -504,6 +531,11 @@ namespace GoldPlus
                 if (s0 < 0) return Result.Cancel;
                 bent = Bent(doc, path, target, s0);
             }
+            return Finish(doc, ring, target, bent);
+        }
+
+        static Result Finish(RhinoDoc doc, RhinoObject ring, GeometryBase target, List<Brep> bent)
+        {
             if (bent == null || bent.Count == 0)
             {
                 RhinoApp.WriteLine("Не удалось изогнуть буквы по кривой.");

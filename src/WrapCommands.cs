@@ -136,6 +136,7 @@ namespace GoldPlus
 
             if (mode == RunMode.Interactive)
             {
+                var refs = LiveRef.From(objects);
                 var w = new GoldWindow("обтянуть сеткой", "Обтянуть сеткой");
                 w.Section("Сетка");
                 var fE = w.Number("Размер треугольника, мм (меньше — точнее)", s_edge, 0.01, 10, 2, 0.01, 0.03, 0.5);
@@ -156,14 +157,18 @@ namespace GoldPlus
                 {
                     pull();
                     var set = new PreviewSet();
-                    var m = Make(doc, objects);
+                    var m = Make(doc, LiveRef.Objects(doc, refs));
                     if (m != null) set.Metal.Add(m);
                     return set;
                 }, false);
-                if (!w.Run(doc)) return Result.Cancel;
-                pull();
+                return w.RunLive(doc, () => { pull(); return Cover(doc, LiveRef.Objects(doc, refs)); });
             }
+            return Cover(doc, objects);
+        }
 
+        static Result Cover(RhinoDoc doc, List<RhinoObject> objects)
+        {
+            if (objects.Count == 0) return Result.Failure;
             var mesh = Make(doc, objects);
             if (mesh == null)
             {
@@ -250,6 +255,7 @@ namespace GoldPlus
             if (mode == RunMode.Interactive)
             {
                 double mmw = Util.ToMm(doc);
+                var refs = LiveRef.From(objects);
                 var w = new GoldWindow("облегчение", "Облегчение детали");
                 w.Section("Каттер");
                 var fW = w.Number("Толщина стенки, мм", s_wall, 0.1, 20, 2, 0.05, 0.3, 2);
@@ -268,13 +274,17 @@ namespace GoldPlus
                 {
                     s_wall = fW.Value; s_edge = fE.Value; s_smooth = fS.Int;
                     var set = new PreviewSet();
-                    last = Cutter(doc, objects, s_wall, s_edge, s_smooth);
+                    last = Cutter(doc, LiveRef.Objects(doc, refs), s_wall, s_edge, s_smooth);
                     if (last != null && last.Vertices.Count > 0) set.Marked.Add(last);
                     return set;
                 }, false);
-                if (!w.Run(doc)) return Result.Cancel;
+                return w.RunLive(doc, () => MakeShell(doc, LiveRef.Objects(doc, refs)));
             }
+            return MakeShell(doc, objects);
+        }
 
+        static Result MakeShell(RhinoDoc doc, List<RhinoObject> objects)
+        {
             var cutter = Cutter(doc, objects, s_wall, s_edge, s_smooth);
             if (cutter == null || !cutter.IsValid || cutter.Vertices.Count == 0)
             {

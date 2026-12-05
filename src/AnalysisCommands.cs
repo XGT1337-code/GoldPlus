@@ -142,11 +142,12 @@ namespace GoldPlus
 
             double mm = Util.ToMm(doc);
             double eps = 0.005 / mm;
-            // Points thinner than the minimum and their thickness
+            var refs = LiveRef.From(objects);
+            // Points thinner than the minimum and their thickness (the parts as they are in the model now)
             Func<List<Tuple<Point3d, double>>> scan = () =>
             {
                 var found = new List<Tuple<Point3d, double>>();
-                foreach (var obj in objects)
+                foreach (var obj in LiveRef.Objects(doc, refs))
                 {
                     var mesh = Util.ObjectMesh(obj, MeshingParameters.QualityRenderMesh);
                     if (mesh == null) continue;
@@ -194,11 +195,13 @@ namespace GoldPlus
                     }
                     return set;
                 }, false);
-                if (!w.Run(doc, "ОТМЕТИТЬ")) return Result.Cancel;
-                s_min = fMin.Value;
-                s_samples = fSam.Int;
+                return w.RunLive(doc, () => { s_min = fMin.Value; s_samples = fSam.Int; return MarkThin(doc, scan); }, "ОТМЕТИТЬ");
             }
+            return MarkThin(doc, scan);
+        }
 
+        static Result MarkThin(RhinoDoc doc, Func<List<Tuple<Point3d, double>>> scan)
+        {
             Marks.ClearLayer(doc, "GP_ThinSpots");
             var attr = Marks.Attr(doc, "GP_ThinSpots", Color.Red);
             var spots = scan();
@@ -334,44 +337,39 @@ namespace GoldPlus
             s_minGap = minGap.CurrentValue;
             doc.Objects.UnselectAll();
 
-            var gems = new List<Tuple<RhinoObject, Girdle>>();
-            foreach (var o in objects)
+            // Stones as they are in the model now (worked out again only when a stone changes)
+            var cache = new LiveCache<Tuple<List<Tuple<RhinoObject, Girdle>>, List<Mesh>>>(doc, objects.Select(o => o.Id), objs =>
             {
-                var g = GirdleFinder.Find(o);
-                if (g != null) gems.Add(Tuple.Create(o, g));
-            }
+                var found = new List<Tuple<RhinoObject, Girdle>>();
+                foreach (var o in objs)
+                {
+                    var g = GirdleFinder.Find(o);
+                    if (g != null) found.Add(Tuple.Create(o, g));
+                }
+                return Tuple.Create(found, found.Select(g => Util.ObjectMesh(g.Item1, MeshingParameters.FastRenderMesh)).ToList());
+            });
 
             double mm = Util.ToMm(doc);
             if (mode == RunMode.Interactive)
             {
                 // Window: drag the minimum gap; problem stones turn red in the viewport right away
-                var meshes = gems.Select(g => Util.ObjectMesh(g.Item1, MeshingParameters.FastRenderMesh)).ToList();
                 var w = new GoldWindow("проверка камней", "Проверка камней");
                 w.Section("Минимальный зазор");
                 var gapF = w.Number("Зазор между камнями не меньше, мм", s_minGap, 0, 5, 2, 0.01, 0, 0.5);
-                Func<List<Tuple<int, int, double>>> bad = () =>
-                {
-                    var list = new List<Tuple<int, int, double>>();
-                    for (int i = 0; i < gems.Count; i++)
-                        for (int j = i + 1; j < gems.Count; j++)
-                        {
-                            var a = gems[i].Item2;
-                            var b = gems[j].Item2;
-                            double gap = (a.Center.DistanceTo(b.Center) - a.Radius - b.Radius) * mm;
-                            if (gap < gapF.Value) list.Add(Tuple.Create(i, j, gap));
-                        }
-                    return list;
-                };
+                Func<List<Tuple<int, int, double>>> bad = () => Pairs(cache.Get().Item1, gapF.Value, mm);
                 w.OnInfo(() =>
                 {
                     var b = bad();
+                    int n = cache.Get().Item1.Count;
                     return b.Count == 0
-                        ? string.Format("Проверено камней: {0}. Всё чисто.", gems.Count)
+                        ? string.Format("Проверено камней: {0}. Всё чисто.", n)
                         : string.Format("Проверено камней: {0}. Пересекаются: {1} пар, слишком близко: {2} пар.",
-                            gems.Count, b.Count(x => x.Item3 < 0), b.Count(x => x.Item3 >= 0));
+                            n, b.Count(x => x.Item3 < 0), b.Count(x => x.Item3 >= 0));
                 });
                 w.OnPreview(() =>
                 {
+                    var gems = cache.Get().Item1;
+                    var meshes = cache.Get().Item2;
                     var set = new PreviewSet();
                     var marked = new HashSet<int>();
                     foreach (var x in bad())
@@ -387,30 +385,46 @@ namespace GoldPlus
                         if (meshes[i] != null) (marked.Contains(i) ? set.Marked : set.Gems).Add(meshes[i]);
                     return set;
                 });
-                if (!w.Run(doc, "ОТМЕТИТЬ")) return Result.Cancel;
-                s_minGap = gapF.Value;
+                return w.RunLive(doc, () => { s_minGap = gapF.Value; return Mark(doc, cache.Get().Item1, mm); }, "ОТМЕТИТЬ");
             }
-            Marks.ClearLayer(doc, "GP_GemCheck");
-            var red = Marks.Attr(doc, "GP_GemCheck", Color.Red, Color.Red);
-            var orange = Marks.Attr(doc, "GP_GemCheck", Color.Red, Color.DarkOrange);
-            var flagged = new HashSet<Guid>();
-            int overlaps = 0, tight = 0;
+            return Mark(doc, cache.Get().Item1, mm);
+        }
+
+        // Pairs of stones closer than the gap: indices and the gap in mm (negative = overlap)
+        static List<Tuple<int, int, double>> Pairs(List<Tuple<RhinoObject, Girdle>> gems, double minGap, double mm)
+        {
+            var list = new List<Tuple<int, int, double>>();
             for (int i = 0; i < gems.Count; i++)
                 for (int j = i + 1; j < gems.Count; j++)
                 {
                     var a = gems[i].Item2;
                     var b = gems[j].Item2;
                     double gap = (a.Center.DistanceTo(b.Center) - a.Radius - b.Radius) * mm;
-                    if (gap >= s_minGap) continue;
-                    bool overlap = gap < 0;
-                    if (overlap) overlaps++;
-                    else tight++;
-                    var attr = overlap ? red : orange;
-                    doc.Objects.AddLine(a.Center, b.Center, attr);
-                    doc.Objects.AddTextDot(string.Format("{0:0.00}", gap), (a.Center + b.Center) / 2, attr);
-                    flagged.Add(gems[i].Item1.Id);
-                    flagged.Add(gems[j].Item1.Id);
+                    if (gap < minGap) list.Add(Tuple.Create(i, j, gap));
                 }
+            return list;
+        }
+
+        static Result Mark(RhinoDoc doc, List<Tuple<RhinoObject, Girdle>> gems, double mm)
+        {
+            Marks.ClearLayer(doc, "GP_GemCheck");
+            var red = Marks.Attr(doc, "GP_GemCheck", Color.Red, Color.Red);
+            var orange = Marks.Attr(doc, "GP_GemCheck", Color.Red, Color.DarkOrange);
+            var flagged = new HashSet<Guid>();
+            int overlaps = 0, tight = 0;
+            foreach (var x in Pairs(gems, s_minGap, mm))
+            {
+                var a = gems[x.Item1].Item2;
+                var b = gems[x.Item2].Item2;
+                bool overlap = x.Item3 < 0;
+                if (overlap) overlaps++;
+                else tight++;
+                var attr = overlap ? red : orange;
+                doc.Objects.AddLine(a.Center, b.Center, attr);
+                doc.Objects.AddTextDot(string.Format("{0:0.00}", x.Item3), (a.Center + b.Center) / 2, attr);
+                flagged.Add(gems[x.Item1].Item1.Id);
+                flagged.Add(gems[x.Item2].Item1.Id);
+            }
             foreach (var id in flagged) doc.Objects.Select(id);
 
             RhinoApp.WriteLine(flagged.Count == 0
@@ -542,11 +556,16 @@ namespace GoldPlus
                     }
                     return set;
                 });
-                if (!w.Run(doc, "ВЫБРАТЬ")) return Result.Cancel;
+                return w.RunLive(doc, () => SelectAll(doc, matches(), kind), "ВЫБРАТЬ");
             }
+            return SelectAll(doc, matches(), kind);
+        }
 
+        static Result SelectAll(RhinoDoc doc, List<RhinoObject> found, int kind)
+        {
             int n = 0;
-            foreach (var o in matches()) if (o.Select(true) > 0) n++;
+            // By id: with a live window the objects may have been replaced (moved) since they were measured
+            foreach (var o in found) if (doc.Objects.Select(o.Id)) n++;
             string[] what = { "длиной", "объёмом", "площадью" };
             RhinoApp.WriteLine("Выбрано объектов с похожим {0}: {1}", what[kind], n);
             doc.Views.Redraw();

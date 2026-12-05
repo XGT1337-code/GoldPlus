@@ -87,6 +87,7 @@ namespace GoldPlus
         public Point3d A, B;
         public Vector3d NA, NB;
         public Point3d[] Mid = new Point3d[3];
+        public double Dia;   // rod thickness, model units
 
         public static BridgeShape Initial(Point3d a, Vector3d na, Point3d b, Vector3d nb, double dia, double bend, bool flip)
         {
@@ -102,7 +103,7 @@ namespace GoldPlus
                 if (!side.Unitize()) side = Vector3d.XAxis;
             }
             if (flip) side = -side;
-            var s = new BridgeShape { A = a, B = b, NA = na, NB = nb };
+            var s = new BridgeShape { A = a, B = b, NA = na, NB = nb, Dia = dia };
             for (int i = 0; i < 3; i++)
             {
                 double t = (i + 1) / 4.0;
@@ -121,7 +122,7 @@ namespace GoldPlus
 
         BridgeShape Copy()
         {
-            return new BridgeShape { A = A, B = B, NA = NA, NB = NB, Mid = (Point3d[])Mid.Clone() };
+            return new BridgeShape { A = A, B = B, NA = NA, NB = NB, Mid = (Point3d[])Mid.Clone(), Dia = Dia };
         }
 
         public BridgeShape WithEnd(bool first, Point3d p, Vector3d n)
@@ -153,8 +154,44 @@ namespace GoldPlus
             return s;
         }
 
+        // Gumball frame on the middle of the bow: X along the rod's ends, Z toward the bulge
+        public Plane GumballFrame()
+        {
+            var x = B - A;
+            var mid = A + x / 2;
+            var z = Mid[1] - mid;
+            z = z - x * ((z * x) / x.SquareLength);
+            if (!z.Unitize()) z = Vector3d.CrossProduct(x, Vector3d.ZAxis);
+            if (!z.Unitize()) z = Vector3d.ZAxis;
+            return new Plane(Mid[1], x, Vector3d.CrossProduct(z, x));
+        }
+
+        // Result of a gumball drag: arrows move the bow, arcs turn it, scale grips change the thickness
+        public BridgeShape Gumballed(Rhino.UI.Gumball.GumballMode mode, Transform t, Plane frame)
+        {
+            var s = Copy();
+            var m = mode.ToString();
+            if (m.StartsWith("Scale"))
+            {
+                var axis = m.EndsWith("Y") ? frame.YAxis : m.EndsWith("Z") ? frame.ZAxis : frame.XAxis;
+                var v = axis;
+                v.Transform(t);
+                double f = v.Length;
+                if (f > 0.05 && f < 20) s.Dia = Dia * f;
+                return s;
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                var p = Mid[i];
+                p.Transform(t);
+                s.Mid[i] = p;
+            }
+            return s;
+        }
+
         public Brep Build(double dia, double tol)
         {
+            if (Dia > 0) dia = Dia;
             double r = dia / 2;
             var pts = new List<Point3d> { A - NA * r, A };
             pts.AddRange(Mid);
@@ -206,6 +243,54 @@ namespace GoldPlus
             e.Display.EnableDepthTesting(false);
             DrawHandles(e.Display, Shape, Grabbed);
             e.Display.EnableDepthTesting(true);
+        }
+    }
+
+    // Drags the gumball on a bridge; the bridge follows while dragging
+    class SupportGumballGet : GetPoint
+    {
+        readonly Rhino.UI.Gumball.GumballDisplayConduit m_dc;
+        readonly BridgeShape m_shape;
+        readonly Plane m_frame;
+        readonly double m_tol;
+
+        public SupportGumballGet(Rhino.UI.Gumball.GumballDisplayConduit dc, BridgeShape shape, Plane frame, double tol)
+        {
+            m_dc = dc;
+            m_shape = shape;
+            m_frame = frame;
+            m_tol = tol;
+        }
+
+        protected override void OnMouseDown(GetPointMouseEventArgs e)
+        {
+            if (m_dc.PickResult.Mode != Rhino.UI.Gumball.GumballMode.None) return;
+            m_dc.PickResult.SetToDefault();
+            var pick = new PickContext { View = e.Viewport.ParentView, PickStyle = PickStyle.PointPick };
+            pick.SetPickTransform(e.Viewport.GetPickTransform(e.WindowPoint));
+            Line line;
+            e.Viewport.GetFrustumLine(e.WindowPoint.X, e.WindowPoint.Y, out line);
+            pick.PickLine = line;
+            pick.UpdateClippingPlanes();
+            m_dc.PickGumball(pick, this);
+        }
+
+        protected override void OnMouseMove(GetPointMouseEventArgs e)
+        {
+            if (m_dc.PickResult.Mode == Rhino.UI.Gumball.GumballMode.None) return;
+            m_dc.CheckShiftAndControlKeys();
+            Line line;
+            if (!e.Viewport.GetFrustumLine(e.WindowPoint.X, e.WindowPoint.Y, out line)) line = Line.Unset;
+            if (m_dc.UpdateGumball(e.Point, line)) base.OnMouseMove(e);
+        }
+
+        protected override void OnDynamicDraw(GetPointDrawEventArgs e)
+        {
+            base.OnDynamicDraw(e);
+            if (m_dc.PickResult.Mode == Rhino.UI.Gumball.GumballMode.None) return;
+            var s = m_shape.Gumballed(m_dc.PickResult.Mode, m_dc.TotalTransform, m_frame);
+            var b = s.Build(s.Dia, m_tol);
+            if (b != null) e.Display.DrawBrepWires(b, SColor.FromArgb(255, 220, 40), 1);
         }
     }
 
@@ -282,53 +367,75 @@ namespace GoldPlus
         static BridgeShape EditLoop(BridgeShape shape, PartSurface surface, double dia, double tol, BridgeConduit conduit)
         {
             var initial = shape;
-            while (true)
+            var gumball = new Rhino.UI.Gumball.GumballObject();
+            var dc = new Rhino.UI.Gumball.GumballDisplayConduit();
+            try
             {
-                conduit.Shape = shape;
-                conduit.Grabbed = -1;
-                RhinoDoc.ActiveDoc.Views.Redraw();
-                var gp = new HandleGetPoint { Shape = shape, Dia = dia, Tol = tol };
-                gp.SetCommandPrompt("Гните опору: кликните ручку (красные — концы, зелёные — изгиб), потом новое место. Enter — готово");
-                gp.AcceptNothing(true);
-                int optFlip = gp.AddOption("Flip");
-                int optReset = gp.AddOption("Reset");
-                var r = gp.Get();
-                if (r == GetResult.Nothing || r == GetResult.Cancel) return shape;
-                if (r == GetResult.Option)
+                while (true)
                 {
-                    if (gp.OptionIndex() == optFlip) shape = shape.Flipped();
-                    else if (gp.OptionIndex() == optReset) shape = initial;
-                    continue;
-                }
-                if (r != GetResult.Point) return shape;
-                int k = Nearest(gp, shape, dia);
-                if (k < 0)
-                {
-                    RhinoApp.WriteLine("Рядом с кликом нет ручки — кликните по точке на опоре.");
-                    continue;
-                }
-                var grabbed = shape;
-                var mv = new HandleGetPoint { Shape = shape, Dia = dia, Tol = tol, Grabbed = k };
-                if (k == 0 || k == 4)
-                {
-                    mv.Constrain(surface.Mesh, false);
-                    mv.Moved = p =>
+                    conduit.Shape = shape;
+                    conduit.Grabbed = -1;
+                    var frame = shape.GumballFrame();
+                    gumball.SetFromPlane(frame);
+                    dc.SetBaseGumball(gumball);
+                    dc.Enabled = true;
+                    RhinoDoc.ActiveDoc.Views.Redraw();
+                    var gp = new SupportGumballGet(dc, shape, frame, tol);
+                    gp.SetCommandPrompt(string.Format("Гамбол: стрелки — изгиб, квадратики — толщина ({0:0.00} мм), дуги — поворот. Клик по красной/зелёной точке — ручка. Enter — готово",
+                        shape.Dia * Util.ToMm(RhinoDoc.ActiveDoc)));
+                    gp.AcceptNothing(true);
+                    int optFlip = gp.AddOption("Flip");
+                    int optReset = gp.AddOption("Reset");
+                    var r = gp.Get(true);
+                    dc.Enabled = false;
+                    if (r == GetResult.Nothing || r == GetResult.Cancel) return shape;
+                    if (r == GetResult.Option)
                     {
-                        Point3d q; Vector3d n;
-                        return surface.Frame(p, out q, out n) ? grabbed.WithEnd(k == 0, q, n) : grabbed;
-                    };
+                        if (gp.OptionIndex() == optFlip) shape = shape.Flipped();
+                        else if (gp.OptionIndex() == optReset) shape = initial;
+                        continue;
+                    }
+                    if (r != GetResult.Point) return shape;
+                    if (dc.PickResult.Mode != Rhino.UI.Gumball.GumballMode.None)
+                    {
+                        shape = shape.Gumballed(dc.PickResult.Mode, dc.TotalTransform, frame);
+                        continue;
+                    }
+                    int k = Nearest(gp, shape, dia);
+                    if (k < 0)
+                    {
+                        RhinoApp.WriteLine("Рядом с кликом нет ручки — тяните гамбол или кликните по точке на опоре.");
+                        continue;
+                    }
+                    var grabbed = shape;
+                    var mv = new HandleGetPoint { Shape = shape, Dia = shape.Dia, Tol = tol, Grabbed = k };
+                    if (k == 0 || k == 4)
+                    {
+                        mv.Constrain(surface.Mesh, false);
+                        mv.Moved = p =>
+                        {
+                            Point3d q; Vector3d n;
+                            return surface.Frame(p, out q, out n) ? grabbed.WithEnd(k == 0, q, n) : grabbed;
+                        };
+                    }
+                    else
+                    {
+                        var view = gp.View();
+                        var normal = view != null ? view.ActiveViewport.CameraDirection : Vector3d.ZAxis;
+                        mv.Constrain(new Plane(grabbed.Handle(k), normal), false);
+                        mv.Moved = p => grabbed.WithMid(k - 1, p);
+                    }
+                    conduit.Grabbed = k;
+                    RhinoDoc.ActiveDoc.Views.Redraw();
+                    mv.SetCommandPrompt("Новое место ручки");
+                    if (mv.Get() == GetResult.Point) shape = mv.Moved(mv.Point());
                 }
-                else
-                {
-                    var view = gp.View();
-                    var normal = view != null ? view.ActiveViewport.CameraDirection : Vector3d.ZAxis;
-                    mv.Constrain(new Plane(grabbed.Handle(k), normal), false);
-                    mv.Moved = p => grabbed.WithMid(k - 1, p);
-                }
-                conduit.Grabbed = k;
-                RhinoDoc.ActiveDoc.Views.Redraw();
-                mv.SetCommandPrompt("Новое место ручки");
-                if (mv.Get() == GetResult.Point) shape = mv.Moved(mv.Point());
+            }
+            finally
+            {
+                dc.Enabled = false;
+                dc.Dispose();
+                gumball.Dispose();
             }
         }
 
@@ -643,8 +750,11 @@ namespace GoldPlus
         {
             double mm = Util.ToMm(doc);
             double tol = doc.ModelAbsoluteTolerance;
-            var stones = PickStones(doc, "Выберите камни для каттеров (Enter — все камни со слоя Gems)");
-            if (stones == null) return Result.Cancel;
+            var picked = PickStones(doc, "Выберите камни для каттеров (Enter — все камни со слоя Gems)");
+            if (picked == null) return Result.Cancel;
+            var live = LiveStones(doc, picked);
+            Func<List<StoneOutline>> stonesNow = live.Get;
+            var stones = picked;
 
             if (mode == RunMode.Interactive)
             {
@@ -657,18 +767,21 @@ namespace GoldPlus
                 var fHole = w.Number("Ширина (доля от камня)", s_hole, 0.05, 0.95, 2, 0.05, 0.2, 0.8);
                 var fDepth = w.Number("Глубина, мм", s_holeDepth, 0, 20, 2, 0.1, 0, 6);
                 Action pull = () => { s_clear = fClear.Value; s_top = fTop.Value; s_angle = fAngle.Value; s_hole = fHole.Value; s_holeDepth = fDepth.Value; };
-                w.OnInfo(() => { pull(); return string.Format("Камней: {0}. Каттер вычитается из металла (BooleanDifference) — получится гнездо.", stones.Count); });
+                w.OnInfo(() => { pull(); return string.Format("Камней: {0}. Каттер вычитается из металла (BooleanDifference) — получится гнездо.", stonesNow().Count); });
                 w.OnPreview(() =>
                 {
                     pull();
                     var set = new PreviewSet();
-                    foreach (var s in stones) { var b = Cutter(s, mm, tol); if (b != null) set.Breps.Add(b); }
+                    foreach (var s in stonesNow()) { var b = Cutter(s, mm, tol); if (b != null) set.Breps.Add(b); }
                     return set;
                 });
-                if (!w.Run(doc)) return Result.Cancel;
-                pull();
+                return w.RunLive(doc, () => { pull(); return MakeCutters(doc, stonesNow(), mm, tol); });
             }
+            return MakeCutters(doc, stones, mm, tol);
+        }
 
+        static Result MakeCutters(RhinoDoc doc, List<StoneOutline> stones, double mm, double tol)
+        {
             var attr = doc.CreateDefaultAttributes();
             attr.LayerIndex = Util.EnsureLayer(doc, "GP_Cutters", SColor.FromArgb(230, 60, 70));
             int made = 0;
@@ -680,6 +793,18 @@ namespace GoldPlus
             RhinoApp.WriteLine(string.Format("Каттеров: {0} из {1} (слой GP_Cutters).", made, stones.Count));
             doc.Views.Redraw();
             return made > 0 ? Result.Success : Result.Failure;
+        }
+
+        // Outlines of picked stones, worked out again only when a stone is moved or edited
+        internal static LiveCache<List<StoneOutline>> LiveStones(RhinoDoc doc, List<StoneOutline> picked)
+        {
+            return new LiveCache<List<StoneOutline>>(doc, picked.Select(s => s.SourceId), objs => Outlines(doc, objs));
+        }
+
+        static List<StoneOutline> Outlines(RhinoDoc doc, IEnumerable<RhinoObject> objects)
+        {
+            return objects.Select(o => { var s = ProngBuilder.Outline(doc, o); return s == null || o.Geometry is Curve ? s : GirdleSolids.AtGirdle(s, o); })
+                .Where(s => s != null).ToList();
         }
 
         // Stones as girdle outlines; Enter takes every stone on gem layers
@@ -699,8 +824,7 @@ namespace GoldPlus
                 objects.AddRange(doc.Objects.Where(o => o.Visible && Util.IsGemObject(doc, o) && !(o.Geometry is Curve)));
             else return null;
             doc.Objects.UnselectAll();
-            var stones = objects.Select(o => { var s = ProngBuilder.Outline(doc, o); return s == null || o.Geometry is Curve ? s : GirdleSolids.AtGirdle(s, o); })
-                .Where(s => s != null).ToList();
+            var stones = Outlines(doc, objects);
             if (stones.Count == 0)
             {
                 RhinoApp.WriteLine("Камни не найдены.");
@@ -758,6 +882,7 @@ namespace GoldPlus
             double tol = doc.ModelAbsoluteTolerance;
             var stones = GP_GemCutter.PickStones(doc, "Выберите камни для обхвата (Enter — все камни со слоя Gems)");
             if (stones == null) return Result.Cancel;
+            Func<List<StoneOutline>> stonesNow = GP_GemCutter.LiveStones(doc, stones).Get;
 
             if (mode == RunMode.Interactive)
             {
@@ -776,18 +901,21 @@ namespace GoldPlus
                     s_wall = fWall.Value; s_above = fAbove.Value; s_below = fBelow.Value; s_taper = fTaper.Value;
                     s_seat = fSeat.Value; s_seatDepth = fSeatD.Value; s_clear = fClear.Value;
                 };
-                w.OnInfo(() => { pull(); return string.Format("Камней: {0}. Форма обхвата повторяет рундист: круг, овал, груша, маркиз.", stones.Count); });
+                w.OnInfo(() => { pull(); return string.Format("Камней: {0}. Форма обхвата повторяет рундист: круг, овал, груша, маркиз.", stonesNow().Count); });
                 w.OnPreview(() =>
                 {
                     pull();
                     var set = new PreviewSet();
-                    foreach (var s in stones) { var b = Bezel(s, mm, tol); if (b != null) set.Breps.Add(b); }
+                    foreach (var s in stonesNow()) { var b = Bezel(s, mm, tol); if (b != null) set.Breps.Add(b); }
                     return set;
                 });
-                if (!w.Run(doc)) return Result.Cancel;
-                pull();
+                return w.RunLive(doc, () => { pull(); return MakeBezels(doc, stonesNow(), mm, tol); });
             }
+            return MakeBezels(doc, stones, mm, tol);
+        }
 
+        static Result MakeBezels(RhinoDoc doc, List<StoneOutline> stones, double mm, double tol)
+        {
             int made = 0;
             foreach (var s in stones)
             {

@@ -258,6 +258,97 @@ namespace GoldPlus
         }
     }
 
+    // An object (or a brep edge) the user picked, read again from the model on every use:
+    // with live windows it may have been moved or edited after it was picked
+    class LiveRef
+    {
+        public Guid Id;
+        public ComponentIndex Ci = ComponentIndex.Unset;
+
+        public static LiveRef From(ObjRef r)
+        {
+            return new LiveRef { Id = r.ObjectId, Ci = r.GeometryComponentIndex };
+        }
+
+        public static LiveRef From(RhinoObject o)
+        {
+            return new LiveRef { Id = o.Id };
+        }
+
+        public static List<LiveRef> From(IEnumerable<RhinoObject> objects)
+        {
+            var list = new List<LiveRef>();
+            foreach (var o in objects) list.Add(From(o));
+            return list;
+        }
+
+        public RhinoObject Object(RhinoDoc doc)
+        {
+            return doc.Objects.FindId(Id);
+        }
+
+        public Curve Curve(RhinoDoc doc)
+        {
+            var obj = Object(doc);
+            if (obj == null) return null;
+            if (Ci.ComponentIndexType == ComponentIndexType.BrepEdge)
+            {
+                var brep = Brep.TryConvertBrep(obj.Geometry);
+                return brep != null && Ci.Index < brep.Edges.Count ? brep.Edges[Ci.Index].DuplicateCurve() : null;
+            }
+            var c = obj.Geometry as Curve;
+            return c != null ? c.DuplicateCurve() : null;
+        }
+
+        public static List<RhinoObject> Objects(RhinoDoc doc, IEnumerable<LiveRef> refs)
+        {
+            var list = new List<RhinoObject>();
+            foreach (var r in refs)
+            {
+                var o = r.Object(doc);
+                if (o != null && !o.IsDeleted) list.Add(o);
+            }
+            return list;
+        }
+    }
+
+    // Something worked out from picked objects (stone outlines, curves...), redone only when one of them changes
+    class LiveCache<T>
+    {
+        readonly RhinoDoc m_doc;
+        readonly List<Guid> m_ids;
+        readonly Func<List<RhinoObject>, T> m_make;
+        uint[] m_serials;
+        T m_value;
+
+        public LiveCache(RhinoDoc doc, IEnumerable<Guid> ids, Func<List<RhinoObject>, T> make)
+        {
+            m_doc = doc;
+            m_ids = new List<Guid>(ids);
+            m_make = make;
+        }
+
+        public T Get()
+        {
+            var objs = new List<RhinoObject>();
+            var serials = new uint[m_ids.Count];
+            for (int i = 0; i < m_ids.Count; i++)
+            {
+                var o = m_doc.Objects.FindId(m_ids[i]);
+                serials[i] = o != null && !o.IsDeleted ? o.RuntimeSerialNumber : 0;
+                if (serials[i] != 0) objs.Add(o);
+            }
+            bool same = m_serials != null && m_serials.Length == serials.Length;
+            for (int i = 0; same && i < serials.Length; i++) same = serials[i] == m_serials[i];
+            if (!same)
+            {
+                m_value = m_make(objs);
+                m_serials = serials;
+            }
+            return m_value;
+        }
+    }
+
     static class Materials
     {
         // Approximate densities, g/cm3 (= mg/mm3)

@@ -166,7 +166,7 @@ namespace GoldPlus
 
             if (mode == RunMode.Interactive)
             {
-                // Window of big buttons; every press turns the model right away (Ctrl+Z undoes the whole command)
+                // Window of big buttons; every press turns the model right away
                 var w = new GoldWindow("поворот модели", "Повернуть модель");
                 w.Section("Поворот на 90° вокруг осей");
                 w.Button("↻  Вокруг X", () => apply(0));
@@ -177,8 +177,8 @@ namespace GoldPlus
                 w.Button("⤓  Поставить на CPlane", () => apply(4));
                 w.Button("⊕  В центр CPlane", () => apply(5));
                 w.OnInfo(() => string.Format("Объектов: {0}. Каждая кнопка поворачивает сразу.", ids.Length));
-                w.Run(doc, "ГОТОВО", null);
-                return Result.Success;
+                // Each button press is its own undo step
+                return w.RunLive(doc, () => Result.Success, "ГОТОВО", null);
             }
 
             while (true)

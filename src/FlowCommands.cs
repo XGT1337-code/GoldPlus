@@ -159,35 +159,53 @@ namespace GoldPlus
             doc.Objects.UnselectAll();
 
             GeometryBase surface = null;
+            LiveRef surfRef = null;
             var gs = new GetObject();
             gs.SetCommandPrompt("Объект, по нормали которого ориентировать (Enter = по CPlane)");
             gs.GeometryFilter = ObjectType.Brep | ObjectType.Extrusion | ObjectType.Mesh | ObjectType.SubD;
             gs.AcceptNothing(true);
             gs.EnablePreSelect(false, true);
             var gr = gs.Get();
-            if (gr == GetResult.Object) surface = Util.SnapTarget(gs.Object(0).Object());
+            if (gr == GetResult.Object) { surface = Util.SnapTarget(gs.Object(0).Object()); surfRef = LiveRef.From(gs.Object(0)); }
             else if (gr != GetResult.Nothing) return gs.CommandResult();
             doc.Objects.UnselectAll();
 
             var up = Util.ActiveCPlane(doc).ZAxis;
             if (mode == RunMode.Interactive)
             {
-                // Window: stretch / copy / gems without distortion; preview of the moved pattern on the button
-                var srcC = srcRef.Curve().DuplicateCurve();
-                var dstC = dstRef.Curve().DuplicateCurve();
+                // Everything is read from the model again on each preview and on ПЕРЕНЕСТИ: the curves, the object
+                // and the pattern may be moved or edited while the window is open
+                var objRefs = LiveRef.From(objects);
+                var srcL = LiveRef.From(srcRef);
+                var dstL = LiveRef.From(dstRef);
+                Func<GeometryBase> surfNow = () =>
+                {
+                    if (surfRef == null) return null;
+                    var o = surfRef.Object(doc);
+                    return o != null ? Util.SnapTarget(o) : null;
+                };
                 var w = new GoldWindow("перетекание по кривой", "Перетекание на кривую объекта");
                 w.Section("Как переносить");
                 var fStretch = w.Toggle("Растянуть узор на всю длину целевой кривой", s_stretch);
                 var fCopy = w.Toggle("Оставить оригиналы (копия)", s_copy);
                 var fRigid = w.Toggle("Камни и блоки без искажения", s_rigidGems);
-                w.OnInfo(() => string.Format("Объектов: {0}. Базовая {1:0.0} мм → целевая {2:0.0} мм.",
-                    objects.Count, srcC.GetLength() * Util.ToMm(doc), dstC.GetLength() * Util.ToMm(doc)));
+                w.OnInfo(() =>
+                {
+                    var srcC = srcL.Curve(doc);
+                    var dstC = dstL.Curve(doc);
+                    if (srcC == null || dstC == null) return "Базовая или целевая кривая удалена.";
+                    return string.Format("Объектов: {0}. Базовая {1:0.0} мм → целевая {2:0.0} мм.",
+                        objRefs.Count, srcC.GetLength() * Util.ToMm(doc), dstC.GetLength() * Util.ToMm(doc));
+                });
                 w.OnPreview(() =>
                 {
                     var set = new PreviewSet();
-                    var pm = new CurveOnObjectMorph(srcC, dstC, surface, up, fStretch.Value);
+                    var srcC = srcL.Curve(doc);
+                    var dstC = dstL.Curve(doc);
+                    if (srcC == null || dstC == null) return set;
+                    var pm = new CurveOnObjectMorph(srcC, dstC, surfNow(), up, fStretch.Value);
                     pm.PreserveStructure = false;
-                    foreach (var obj in objects)
+                    foreach (var obj in LiveRef.Objects(doc, objRefs))
                     {
                         var mesh = Util.ObjectMesh(obj, MeshingParameters.FastRenderMesh);
                         if (mesh == null) continue;
@@ -198,12 +216,23 @@ namespace GoldPlus
                     }
                     return set;
                 }, false);
-                if (!w.Run(doc, "ПЕРЕНЕСТИ")) return Result.Cancel;
-                s_stretch = fStretch.Value;
-                s_copy = fCopy.Value;
-                s_rigidGems = fRigid.Value;
+                return w.RunLive(doc, () =>
+                {
+                    s_stretch = fStretch.Value;
+                    s_copy = fCopy.Value;
+                    s_rigidGems = fRigid.Value;
+                    var srcC = srcL.Curve(doc);
+                    var dstC = dstL.Curve(doc);
+                    if (srcC == null || dstC == null) return Result.Failure;
+                    return Apply(doc, LiveRef.Objects(doc, objRefs), srcC, dstC, surfNow(), up);
+                }, "ПЕРЕНЕСТИ");
             }
-            var morph = new CurveOnObjectMorph(srcRef.Curve().DuplicateCurve(), dstRef.Curve().DuplicateCurve(), surface, up, s_stretch);
+            return Apply(doc, objects, srcRef.Curve().DuplicateCurve(), dstRef.Curve().DuplicateCurve(), surface, up);
+        }
+
+        static Result Apply(RhinoDoc doc, List<RhinoObject> objects, Curve src, Curve dst, GeometryBase surface, Vector3d up)
+        {
+            var morph = new CurveOnObjectMorph(src, dst, surface, up, s_stretch);
             morph.PreserveStructure = false;
             morph.QuickPreview = false;
             morph.Tolerance = doc.ModelAbsoluteTolerance;

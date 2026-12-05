@@ -22,7 +22,7 @@ namespace GoldPlus
         public static Font BoldFont { get { return new Font(SystemFont.Bold, 9.5f, FontDecoration.None); } }
         public static Font SmallFont { get { return new Font(SystemFont.Default, 8.5f, FontDecoration.None); } }
 
-        public static void Style(Dialog dlg, string title)
+        public static void Style(Window dlg, string title)
         {
             dlg.Title = title;
             dlg.BackgroundColor = Bg;

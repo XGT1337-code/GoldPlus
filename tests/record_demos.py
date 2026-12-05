@@ -184,7 +184,9 @@ def grab_rhino():
         return None
     try:
         w = current_window()
-        handle = w.NativeHandle.ToInt64() if w is not None else 0
+        handle = 0
+        if w is not None:
+            handle = (w.WindowHandle if hasattr(w, "WindowHandle") else w.NativeHandle).ToInt64()
         if handle:
             sub, srect = grab_window(handle)
             if sub is not None:
@@ -284,7 +286,10 @@ def run_with_window(rec, macro, steps, after=False):
             if w is not None:
                 if not state["moved"]:
                     main = Rhino.UI.RhinoEtoApp.MainWindow
-                    w.Location = Eto.Drawing.Point(int(main.Bounds.Right - w.Width - 40), int(main.Bounds.Y + 150))
+                    if hasattr(w, "Place"):
+                        w.Place(int(main.Bounds.Right - w.WindowWidth - 40), int(main.Bounds.Y + 150))
+                    else:
+                        w.Location = Eto.Drawing.Point(int(main.Bounds.Right - w.Width - 40), int(main.Bounds.Y + 150))
                     state["moved"] = True
                 if state["t0"] is None:
                     state["t0"] = time.time()
@@ -311,6 +316,11 @@ def run_with_window(rec, macro, steps, after=False):
     System.AppDomain.CurrentDomain.FirstChanceException += fc
     try:
         ok = Rhino.RhinoApp.RunScript(macro, True)
+        # Live windows stay open after the command has ended: keep filming until the window is closed
+        end = time.time() + 60
+        while current_window() is not None and time.time() < end:
+            Rhino.RhinoApp.Wait()
+            System.Threading.Thread.Sleep(30)
     finally:
         timer.Stop()
         System.AppDomain.CurrentDomain.FirstChanceException -= fc

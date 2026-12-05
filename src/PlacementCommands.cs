@@ -129,6 +129,19 @@ namespace GoldPlus
                 return res;
             };
 
+            Func<Result> apply = () =>
+            {
+                var planned = plan(s_each, s_align);
+                foreach (var g in planned)
+                    foreach (var id in g.Item1) doc.Objects.Transform(id, g.Item2, true);
+                int moved = planned.Count, missed = (s_each ? ids.Count : 1) - planned.Count;
+                RhinoApp.WriteLine(missed > 0
+                    ? string.Format("Опущено: {0}. Под {1} объектами поверхности нет.", moved, missed)
+                    : string.Format("Опущено: {0}.", moved));
+                doc.Views.Redraw();
+                return Result.Success;
+            };
+
             if (mode == RunMode.Interactive)
             {
                 var w = new GoldWindow("уронить на поверхность", "Уронить на поверхность");
@@ -156,20 +169,9 @@ namespace GoldPlus
                         }
                     return set;
                 });
-                if (!w.Run(doc, "УРОНИТЬ")) return Result.Cancel;
-                s_each = how.Index == 0;
-                s_align = al.Value;
+                return w.RunLive(doc, () => { s_each = how.Index == 0; s_align = al.Value; return apply(); }, "УРОНИТЬ");
             }
-
-            var planned = plan(s_each, s_align);
-            foreach (var g in planned)
-                foreach (var id in g.Item1) doc.Objects.Transform(id, g.Item2, true);
-            int moved = planned.Count, missed = (s_each ? ids.Count : 1) - planned.Count;
-            RhinoApp.WriteLine(missed > 0
-                ? string.Format("Опущено: {0}. Под {1} объектами поверхности нет.", moved, missed)
-                : string.Format("Опущено: {0}.", moved));
-            doc.Views.Redraw();
-            return Result.Success;
+            return apply();
         }
 
         static List<Point3d> Samples(RhinoObject obj)
@@ -329,11 +331,13 @@ namespace GoldPlus
                         }
                     return set;
                 });
-                if (!w.Run(doc, "РАСКИДАТЬ")) return Result.Cancel;
-                pull();
+                return w.RunLive(doc, () => { pull(); return Place(doc, layout(), ids); }, "РАСКИДАТЬ");
             }
+            return Place(doc, layout(), ids);
+        }
 
-            var placed = layout();
+        static Result Place(RhinoDoc doc, List<Transform> placed, List<Guid> ids)
+        {
             foreach (var xf in placed)
                 foreach (var id in ids) doc.Objects.Transform(id, xf, false);
             RhinoApp.WriteLine(placed.Count < s_count

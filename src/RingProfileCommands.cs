@@ -434,9 +434,7 @@ namespace GoldPlus
                     if (c != null) set.Curves.Add(c);
                     return set;
                 });
-                if (!w.Run(doc)) return Result.Cancel;
-                pull();
-                return Add(doc, mm, tol);
+                return w.RunLive(doc, () => { pull(); return Add(doc, mm, tol); });
             }
 
             // Scripted: -GP_RingProfile Profile=<1..N> Inner=... Size=... Width=... Thick=...

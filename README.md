@@ -16,10 +16,10 @@ It runs next to Grasshopper Gold and changes nothing in it.
 | **Curves** | unroll curves to straight lines with length in mm, smart curve (also snapped to a surface), flow along a curve on an object, twisted rope, chain, milgrain |
 | **Placement** | flow from mesh to mesh with History, physics drop/hang simulation, drop to surface, scatter, rotate / scale each object |
 | **Checks** | thickness at a point, thin spots for casting, closest distance, metal weight in all alloys |
-| **Casting** | **supports**: bent bridges between two points or prongs out of one point ("U support / air prongs"); a new bridge is bent by dragging its handles (red ends slide on the part, green ones set the bend), **sprues** that taper into a common trunk |
+| **Casting** | **supports**: bent bridges between two points or prongs out of one point ("U support / air prongs"); a new bridge gets a real gumball — arrows bend it, scale grips change its thickness, arcs turn the bow — and red/green handles (ends slide on the part), **sprues** that taper into a common trunk |
 | **Tools** | 3D text on an object, shell (hollowing cutter with metal savings), shrink-wrap cover, select similar, OBJ / per-object STL export, flip & rotate for drawings |
 
-Every window keeps the viewport live: you can rotate, pan and zoom while it is open.
+Windows are live: the command ends and the window stays, so you can select, move, gumball or edit objects in Rhino while it is open, and the preview follows the model; the main button builds from the model as it is now, as one undo step. (Windows that are followed by clicks in the model — supports, sprues, prongs in line, ring size center — stay attached to their command; the views still rotate, pan and zoom.)
 When the plug-in loads, a red text-art skull flashes for a moment right over the Rhino window (see-through background, click-through) (skipped with Rhino's `/nosplash` or the `GP_NOSPLASH` variable).
 `Ctrl+Shift+F1` during a GoldPlus command opens its help page with a short video (F1 stays Rhino's own help).
 

@@ -774,6 +774,45 @@ def t_prongs_in_line():
     return passed, "prongs=%d solid=%s centers x=%s" % (len(prongs), solid, mids), h
 
 
+def t_support_gumball():
+    # The gumball on a bridge: scale grips change the thickness, arrows move the bow
+    bs = gp_type("BridgeShape")
+    flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static
+    shape = bs.GetMethod("Initial", flags).Invoke(None, System.Array[System.Object]([
+        Point3d(0, 0, 0), Vector3d(0, 0, 1), Point3d(0, 0, 4), Vector3d(0, 0, -1), 0.8, 0.3, False]))
+    frame = shape.GumballFrame()
+    thicker = shape.Gumballed(Rhino.UI.Gumball.GumballMode.ScaleX, Rhino.Geometry.Transform.Scale(frame.Origin, 1.5), frame)
+    moved = shape.Gumballed(Rhino.UI.Gumball.GumballMode.TranslateX, Rhino.Geometry.Transform.Translation(Vector3d(2, 0, 0)), frame)
+    dia_ok = abs(thicker.Dia - 1.2) < 1e-6
+    mid_ok = abs(moved.Mid[1].X - shape.Mid[1].X - 2) < 1e-6 and moved.Dia == shape.Dia
+    b = thicker.Build(0.8, doc.ModelAbsoluteTolerance)
+    solid = b is not None and b.IsSolid
+    return (dia_ok and mid_ok and solid), "dia %.2f->%.2f, mid x %.2f->%.2f, solid=%s" % (
+        shape.Dia, thicker.Dia, shape.Mid[1].X, moved.Mid[1].X, solid), ""
+
+
+def t_live_window():
+    # A live window stays open after its command, follows a moved stone and builds at the new place
+    sid = add(gem(0, 0, 0, 4.0), name="lw_gem")
+    cur = lambda: gp_type("GoldWindow").GetProperty("Current", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static).GetValue(None)
+    Rhino.RhinoApp.RunScript("_GP_Bezel _-SelName lw_gem _Enter", False)
+    w = cur()
+    open_after = w is not None
+    doc.Objects.Transform(sid, Rhino.Geometry.Transform.Translation(Vector3d(10, 0, 0)), True)
+    for _ in range(12):
+        Rhino.RhinoApp.Wait()
+        System.Threading.Thread.Sleep(50)
+    pressed = bool(w.Press("СОЗДАТЬ")) if w is not None else False
+    bez = [o.Geometry for o in doc.Objects if isinstance(o.Geometry, Brep) and o.Id != sid]
+    x = bez[0].GetBoundingBox(True).Center.X if bez else None
+    closed = cur() is None
+    Rhino.RhinoApp.RunScript("_Undo", False)
+    undone = len([o for o in doc.Objects if isinstance(o.Geometry, Brep) and o.Id != sid]) == 0
+    # (Undo is checked outside the test run: inside a running script command it nests differently)
+    passed = open_after and pressed and len(bez) == 1 and x is not None and abs(x - 10) < 0.01 and closed
+    return passed, "open=%s pressed=%s bezels=%d x=%s closed=%s undone=%s" % (open_after, pressed, len(bez), x, closed, undone), ""
+
+
 def t_help_pages():
     # Ctrl+Shift+F1 during a command opens its page: every command's help URL points at an existing help\<command>.html
     plugin = Rhino.PlugIns.PlugIn.Find(System.Guid("fa0c775c-143f-406e-be60-3763d93a96f8"))
@@ -810,7 +849,8 @@ def main():
                t_drop_to_surface, t_scatter, t_rotate_each, t_scale_each, t_chain_builder, t_milgrain,
                t_ring_engrave, t_export_each_stl, t_prong_builder, t_flow_mesh, t_prong_history_and_edit, t_gems_on_curve, t_simulation,
                t_help_pages, t_ring_profile, t_rope, t_cathedral,
-               t_support, t_sprue, t_gem_cutter_and_bezel, t_prongs_in_line):
+               t_support, t_sprue, t_gem_cutter_and_bezel, t_prongs_in_line,
+               t_support_gumball, t_live_window):
         test(fn)
     passed = sum(1 for r in results if r.get("passed"))
     results.append({"summary": "%d/%d passed" % (passed, len(results))})

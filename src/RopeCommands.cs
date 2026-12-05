@@ -60,8 +60,9 @@ namespace GoldPlus
 
             if (mode == RunMode.Interactive)
             {
-                var paths = new List<Curve>();
-                for (int i = 0; i < go.ObjectCount; i++) { var c = go.Object(i).Curve(); if (c != null) paths.Add(c.DuplicateCurve()); }
+                var refs = new List<LiveRef>();
+                for (int i = 0; i < go.ObjectCount; i++) refs.Add(LiveRef.From(go.Object(i)));
+                Func<List<Curve>> livePaths = () => refs.Select(r => r.Curve(doc)).Where(c => c != null).ToList();
                 var w = new GoldWindow("жгут", "Витой жгут");
                 w.Section("Пряди");
                 var fN = w.Number("Количество прядей", s_strands, 2, 12, 0, 1, 2, 8);
@@ -74,12 +75,12 @@ namespace GoldPlus
                 {
                     s_strands = fN.Int; s_diameter = fD.Value; s_pitch = fP.Value; s_leftTwist = fDir.Index == 1; s_core = fCore.Value;
                 };
-                w.OnInfo(() => { pull(); return string.Format("Кривых: {0}. Прядей: {1}. Пряди сливаются в одно тело, концы срезаются ровно; на замкнутой кривой витки сходятся без шва.", paths.Count, s_strands); });
+                w.OnInfo(() => { pull(); return string.Format("Кривых: {0}. Прядей: {1}. Пряди сливаются в одно тело, концы срезаются ровно; на замкнутой кривой витки сходятся без шва.", refs.Count, s_strands); });
                 w.OnPreview(() =>
                 {
                     pull();
                     var set = new PreviewSet();
-                    foreach (var path in paths)
+                    foreach (var path in livePaths())
                         foreach (var st in Strands(doc, path))
                         {
                             var m = Mesh.CreateFromCurvePipe(st.Item1, st.Item2, 8, 0, path.IsClosed ? MeshPipeCapStyle.None : MeshPipeCapStyle.Dome, false, null);
@@ -87,16 +88,20 @@ namespace GoldPlus
                         }
                     return set;
                 });
-                if (!w.Run(doc)) return Result.Cancel;
-                pull();
+                return w.RunLive(doc, () => { pull(); return MakeAll(doc, livePaths()); });
             }
 
+            var picked = new List<Curve>();
+            for (int i = 0; i < go.ObjectCount; i++) { var c = go.Object(i).Curve(); if (c != null) picked.Add(c.DuplicateCurve()); }
+            return MakeAll(doc, picked);
+        }
+
+        Result MakeAll(RhinoDoc doc, List<Curve> paths)
+        {
             int made = 0;
-            for (int i = 0; i < go.ObjectCount; i++)
+            for (int i = 0; i < paths.Count; i++)
             {
-                var path = go.Object(i).Curve();
-                if (path == null) continue;
-                var ids = Build(doc, path.DuplicateCurve());
+                var ids = Build(doc, paths[i]);
                 if (ids.Count == 0)
                 {
                     RhinoApp.WriteLine("Жгут по кривой {0} не построился.", i + 1);

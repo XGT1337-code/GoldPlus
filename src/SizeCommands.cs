@@ -233,13 +233,16 @@ namespace GoldPlus
                     set.Curves.Add(c);
                     return set;
                 });
-                if (!w.Run(doc, "ИЗМЕНИТЬ")) return Result.Cancel;
-                s_input = input.Index;
-                s_rigidGems = keep.Value;
-                rigid = new OptionToggle(s_rigidGems, "No", "Yes");
-                double fk = factor();
-                curveB = curveA.DuplicateCurve();
-                curveB.Transform(Transform.Scale(plane, fk, fk, 1));
+                var planeL = plane;
+                return w.RunLive(doc, () =>
+                {
+                    s_input = input.Index;
+                    s_rigidGems = keep.Value;
+                    double fk = factor();
+                    var cb = curveA.DuplicateCurve();
+                    cb.Transform(Transform.Scale(planeL, fk, fk, 1));
+                    return Resize(doc, ids, curveA, cb, planeL, mm, tol);
+                }, "ИЗМЕНИТЬ");
             }
             while (curveB == null)
             {
@@ -272,7 +275,11 @@ namespace GoldPlus
                 break;
             }
             s_rigidGems = rigid.CurrentValue;
+            return Resize(doc, ids, curveA, curveB, plane, mm, tol);
+        }
 
+        static Result Resize(RhinoDoc doc, List<Guid> ids, Curve curveA, Curve curveB, Plane plane, double mm, double tol)
+        {
             var morph = new FlowSpaceMorph(curveA, curveB, false);
             morph.PreserveStructure = false;
             morph.QuickPreview = false;

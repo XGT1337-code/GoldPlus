@@ -127,14 +127,20 @@ namespace GoldPlus
                     if (ls != null) set.Breps.AddRange(ls);
                     return set;
                 });
-                if (!w.Run(doc)) return Result.Cancel;
-                var done = placed();
-                if (done == null || done.Length == 0)
+                var objL = LiveRef.From(objRef);
+                return w.RunLive(doc, () =>
                 {
-                    RhinoApp.WriteLine("Не удалось построить текст шрифтом {0}.", s_font);
-                    return Result.Failure;
-                }
-                return Finish(doc, obj, target, done);
+                    var done = placed();
+                    if (done == null || done.Length == 0)
+                    {
+                        RhinoApp.WriteLine("Не удалось построить текст шрифтом {0}.", s_font);
+                        return Result.Failure;
+                    }
+                    // The object as it is now (it may have been edited while the window was open)
+                    var now = objL.Object(doc);
+                    if (now == null) return Result.Failure;
+                    return Finish(doc, now, Util.SnapTarget(now), done);
+                });
             }
 
             // Text and settings
