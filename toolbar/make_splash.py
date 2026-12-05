@@ -1,6 +1,7 @@
-# Builds src/splash.png, the picture of the load splash: the classic red text-art skull on black
-# (the "$ u *" style), with GOLDPLUS LOADED on the bottom line. Writes toolbar/splash.html and renders it with Edge.
-# Run with Python 3: python toolbar/make_splash.py   (needs Microsoft Edge)
+# Builds src/splash.png, the picture of the load splash: the classic red text-art skull (the "$ u *" style),
+# with GOLDPLUS LOADED on the bottom line. Writes toolbar/splash.html, renders it with Edge, then makes it strictly
+# two-colour: pure black (shown as see-through by the splash window) and one red, so no dark fringe stays around the letters.
+# Run with Python 3: python toolbar/make_splash.py   (needs Microsoft Edge and ffmpeg)
 import html
 import os
 import subprocess
@@ -50,7 +51,7 @@ PAGE = """<!doctype html>
 <style>
   html, body {{ margin: 0; padding: 0; background: #000; }}
   .screen {{ width: {size}px; height: {size}px; display: flex; align-items: center; justify-content: center; }}
-  pre {{ margin: 0; font: bold 16px/17.5px Consolas, 'Courier New', monospace; color: #e8100c; text-shadow: 0 0 3px #ff1a1a99; }}
+  pre {{ margin: 0; font: bold 16px/17.5px Consolas, 'Courier New', monospace; color: #ff1810; }}
 </style>
 </head>
 <body>
@@ -80,8 +81,12 @@ def main():
     page = os.path.join(HERE, "splash.html")
     with open(page, "w", encoding="utf-8") as f:
         f.write(PAGE.format(size=SIZE, art=html.escape(ART.strip("\n"))))
+    smooth = os.path.join(tempfile.gettempdir(), "goldplus_splash_smooth.png")
+    screenshot(page, smooth, SIZE, SIZE)
     out = os.path.join(ROOT, "src", "splash.png")
-    screenshot(page, out, SIZE, SIZE)
+    on = "gt(r(X,Y),110)"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", smooth, "-vf",
+                    "format=rgb24,geq=r='if(%s,255,0)':g='if(%s,24,0)':b='if(%s,16,0)'" % (on, on, on), out], check=True)
     print("OK:", out)
 
 

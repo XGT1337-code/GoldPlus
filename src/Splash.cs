@@ -1,39 +1,51 @@
 using System;
-using Eto.Drawing;
-using Eto.Forms;
 using Rhino;
+using SD = System.Drawing;
+using WF = System.Windows.Forms;
 
 namespace GoldPlus
 {
     // Short animated splash when GoldPlus loads (like the grasshopper of Grasshopper Gold): a red text-art skull
-    // (toolbar/make_splash.py) that fades in from black, tears into glitch strips twice and fades out. It never takes the focus.
+    // (toolbar/make_splash.py) straight over the Rhino window — the black of the picture is see-through.
+    // It fades in, tears into glitch strips twice and fades out. It never takes the focus and lets clicks through.
     // Not shown when Rhino runs with /nosplash (tests, scripts) or when GP_NOSPLASH is set.
-    // The window itself stays opaque (window transparency crashed Rhino on close); fading is drawn into the picture.
-    class Splash : Form
+    // A plain Windows layered window: colour-key transparency plus window opacity, closed outside its timer tick.
+    class Splash : WF.Form
     {
         const double Total = 1.8;
-        readonly Bitmap m_image;
-        readonly Drawable m_canvas = new Drawable();
-        readonly UITimer m_timer = new UITimer { Interval = 0.03 };
+        const int WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
+        readonly SD.Bitmap m_image;
+        readonly WF.Timer m_timer = new WF.Timer { Interval = 30 };
         readonly Random m_rand = new Random();
         DateTime m_start;
         bool m_closing;
-        double m_dark = 1;                // 1 = black, 0 = full picture
         int[] m_slices = new int[0];      // pairs: strip top, horizontal jump
 
-        Splash(Bitmap image)
+        Splash(SD.Bitmap image)
         {
             m_image = image;
-            WindowStyle = WindowStyle.None;
-            Resizable = false;
-            Topmost = true;
+            FormBorderStyle = WF.FormBorderStyle.None;
             ShowInTaskbar = false;
-            ShowActivated = false;
-            BackgroundColor = Colors.Black;
+            TopMost = true;
+            StartPosition = WF.FormStartPosition.Manual;
+            BackColor = SD.Color.Black;
+            TransparencyKey = SD.Color.Black;   // every pure black pixel shows what is behind
             ClientSize = image.Size;
-            m_canvas.Paint += (s, e) => { try { Draw(e.Graphics); } catch { } };
-            Content = m_canvas;
-            m_timer.Elapsed += (s, e) => { try { Tick(); } catch { Finish(); } };
+            Opacity = 0;
+            DoubleBuffered = true;
+            m_timer.Tick += (s, e) => { try { Tick(); } catch { Finish(); } };
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override WF.CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+                return cp;
+            }
         }
 
         public static bool Wanted()
@@ -48,11 +60,15 @@ namespace GoldPlus
             {
                 var stream = typeof(Splash).Assembly.GetManifestResourceStream("GoldPlus.splash.png");
                 if (stream == null) return;
-                var splash = new Splash(new Bitmap(stream));
-                var owner = Rhino.UI.RhinoEtoApp.MainWindow;
-                var area = owner != null ? owner.Bounds : new Rectangle(Screen.PrimaryScreen.WorkingArea);
-                splash.Location = new Point(area.X + (area.Width - splash.ClientSize.Width) / 2,
-                    area.Y + (area.Height - splash.ClientSize.Height) / 2);
+                var splash = new Splash(new SD.Bitmap(stream));
+                // Centered on the Rhino window (screen pixels)
+                var area = WF.Screen.PrimaryScreen.WorkingArea;
+                var handle = RhinoApp.MainWindowHandle();
+                if (handle != IntPtr.Zero) area = WF.Screen.FromHandle(handle).WorkingArea;
+                Rect r;
+                if (handle != IntPtr.Zero && GetWindowRect(handle, out r) && r.Right > r.Left)
+                    area = new SD.Rectangle(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+                splash.Location = new SD.Point(area.X + (area.Width - splash.Width) / 2, area.Y + (area.Height - splash.Height) / 2);
                 splash.m_start = DateTime.Now;
                 splash.Show();
                 splash.m_timer.Start();
@@ -64,6 +80,11 @@ namespace GoldPlus
             }
         }
 
+        struct Rect { public int Left, Top, Right, Bottom; }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool GetWindowRect(IntPtr hWnd, out Rect rect);
+
         void Tick()
         {
             if (m_closing) return;
@@ -73,7 +94,7 @@ namespace GoldPlus
                 Finish();
                 return;
             }
-            m_dark = t < 0.3 ? 1 - t / 0.3 : t > 1.35 ? Math.Min(1, (t - 1.35) / (Total - 1.35)) : 0;
+            Opacity = t < 0.3 ? t / 0.3 : t > 1.35 ? Math.Max(0, (Total - t) / (Total - 1.35)) : 1;
             // Two glitch bursts; between them the picture is still
             bool glitch = (t > 0.4 && t < 0.62) || (t > 0.9 && t < 1.05);
             if (glitch)
@@ -81,40 +102,49 @@ namespace GoldPlus
                 m_slices = new int[2 * (2 + m_rand.Next(4))];
                 for (int i = 0; i < m_slices.Length; i += 2)
                 {
-                    m_slices[i] = m_rand.Next(m_image.Height - 24) / 6 * 6;   // snap to the pixel grid
-                    m_slices[i + 1] = (m_rand.Next(-4, 5)) * 6;
+                    m_slices[i] = m_rand.Next(m_image.Height - 24) / 6 * 6;
+                    m_slices[i + 1] = m_rand.Next(-4, 5) * 6;
                 }
             }
             else m_slices = new int[0];
-            m_canvas.Invalidate();
+            Invalidate();
         }
 
-        // Stop the timer first and close a moment later, outside the timer callback
+        // Stop the timer first and close a moment later, outside the timer tick
         void Finish()
         {
             if (m_closing) return;
             m_closing = true;
             m_timer.Stop();
-            Application.Instance.AsyncInvoke(() =>
+            BeginInvoke(new Action(() =>
             {
-                try { Close(); } catch { }
-            });
+                try { Close(); Dispose(); m_image.Dispose(); } catch { }
+            }));
         }
 
-        void Draw(Graphics g)
+        protected override void OnPaint(WF.PaintEventArgs e)
         {
-            float w = m_image.Width, h = m_image.Height;
-            g.ImageInterpolation = ImageInterpolation.None;
-            g.DrawImage(m_image, 0, 0);
-            for (int i = 0; i + 1 < m_slices.Length; i += 2)
+            try
             {
-                float y = m_slices[i], sh = 6 * (1 + (i / 2) % 3), dx = m_slices[i + 1];
-                g.FillRectangle(Colors.Black, new RectangleF(0, y, w, sh));
-                g.DrawImage(m_image, new RectangleF(0, y, w, sh), new RectangleF(dx, y, w, sh));
-                // Bright run on the torn edge, like a broken signal
-                g.FillRectangle(Color.FromArgb(255, 40, 40), new RectangleF((y * 7) % (w - 60), y, 30 + (i * 11) % 40, 3));
+                var g = e.Graphics;
+                g.InterpolationMode = SD.Drawing2D.InterpolationMode.NearestNeighbor;
+                g.DrawImageUnscaled(m_image, 0, 0);
+                int w = m_image.Width;
+                for (int i = 0; i + 1 < m_slices.Length; i += 2)
+                {
+                    int y = m_slices[i], h = 6 * (1 + (i / 2) % 3), dx = m_slices[i + 1];
+                    g.FillRectangle(SD.Brushes.Black, 0, y, w, h);   // black = see-through
+                    g.DrawImage(m_image, new SD.Rectangle(dx, y, w, h), new SD.Rectangle(0, y, w, h), SD.GraphicsUnit.Pixel);
+                    using (var red = new SD.SolidBrush(SD.Color.FromArgb(255, 24, 16)))
+                        g.FillRectangle(red, (y * 7) % (w - 60), y, 30 + (i * 11) % 40, 3);
+                }
             }
-            if (m_dark > 0) g.FillRectangle(Color.FromArgb(0, 0, 0, (int)(255 * Math.Min(1, m_dark))), new RectangleF(0, 0, w, h));
+            catch { }
+        }
+
+        protected override void OnPaintBackground(WF.PaintEventArgs e)
+        {
+            e.Graphics.Clear(SD.Color.Black);
         }
     }
 }

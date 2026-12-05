@@ -20,7 +20,7 @@ It runs next to Grasshopper Gold and changes nothing in it.
 | **Tools** | 3D text on an object, shell (hollowing cutter with metal savings), shrink-wrap cover, select similar, OBJ / per-object STL export, flip & rotate for drawings |
 
 Every window keeps the viewport live: you can rotate, pan and zoom while it is open.
-When the plug-in loads, a short red text-art skull splash plays for a moment (skipped with Rhino's `/nosplash` or the `GP_NOSPLASH` variable).
+When the plug-in loads, a red text-art skull flashes for a moment right over the Rhino window (see-through background, click-through) (skipped with Rhino's `/nosplash` or the `GP_NOSPLASH` variable).
 `Ctrl+Shift+F1` during a GoldPlus command opens its help page with a short video (F1 stays Rhino's own help).
 
 | Prong builder | Gems on a curve |
