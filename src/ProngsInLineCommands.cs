@@ -25,6 +25,8 @@ namespace GoldPlus
     static class ProngsInLine
     {
         public static double Dia = 0.8, Height = 0.5, Depth = 1.0, Grip = 0.15, EndAngle = 40;
+        // Smallest clear gap between two prongs (mm): they never run into each other
+        public static double MinGap = 0.1;
         public static bool BothSides = true, Ends = true;
 
         // Stones in row order: start from one end of the longest span and walk to the nearest neighbor
@@ -146,66 +148,290 @@ namespace GoldPlus
         }
     }
 
-    // Prongs drawn while they are arranged; the held one is yellow
-    class ProngsConduit : DisplayConduit
+    // One prong while editing: its number in the automatic layout, where it stands and its axis
+    class ProngSpot
     {
-        public List<Tuple<Point3d, Vector3d>> Spots = new List<Tuple<Point3d, Vector3d>>();
-        public int Held = -1;
+        public int Index;
+        public Point3d P;
+        public Vector3d Up;
+    }
+
+    // Prongs being edited by hand: automatic places plus the ones moved or removed with the mouse
+    class ProngsEdit
+    {
+        public List<RowStone> Row;
         public double Mm, Tol;
-        List<Brep> m_breps = new List<Brep>();
-        List<Tuple<Point3d, Vector3d>> m_built;
-        static readonly DisplayMaterial Gray = new DisplayMaterial(SColor.FromArgb(185, 185, 190), 0);
+        public Dictionary<int, Point3d> Moved = new Dictionary<int, Point3d>();
+        public HashSet<int> Deleted = new HashSet<int>();
+        public int Active = -1;
+        int m_count = -1;
 
-        public void Changed() { m_built = null; }
-
-        List<Brep> Current()
+        public List<ProngSpot> Spots()
         {
-            if (m_built != Spots)
+            var auto = ProngsInLine.Positions(Row, Mm);
+            if (auto.Count != m_count)
             {
-                m_breps = Spots.Select(s => ProngsInLine.Prong(s.Item1, s.Item2, Mm, Tol)).Where(b => b != null).ToList();
-                m_built = Spots;
+                // The layout changed (ends on/off, one side): hand moves no longer match it
+                if (m_count >= 0) Reset();
+                m_count = auto.Count;
             }
-            return m_breps;
+            var list = new List<ProngSpot>();
+            for (int i = 0; i < auto.Count; i++)
+            {
+                if (Deleted.Contains(i)) continue;
+                Point3d p;
+                if (!Moved.TryGetValue(i, out p)) p = auto[i].Item1;
+                list.Add(new ProngSpot { Index = i, P = p, Up = auto[i].Item2 });
+            }
+            KeepApart(list);
+            return list;
+        }
+
+        // Prongs closer than Dia + MinGap are pushed apart on their girdle plane (small stones, thick prongs,
+        // a prong dragged onto another). Two automatic prongs move half each; a prong moved by hand stops at its neighbor
+        void KeepApart(List<ProngSpot> list)
+        {
+            double need = (ProngsInLine.Dia + ProngsInLine.MinGap) / Mm;
+            for (int it = 0; it < 50; it++)
+            {
+                bool any = false;
+                for (int i = 0; i < list.Count; i++)
+                    for (int j = i + 1; j < list.Count; j++)
+                    {
+                        var d = list[i].P - list[j].P;
+                        d = d - list[i].Up * (d * list[i].Up);
+                        double len = d.Length;
+                        if (len >= need - 1e-7) continue;
+                        any = true;
+                        if (len < 1e-9) d = Outward(list[i]);
+                        else d = d / len;
+                        double push = need - len + 1e-6;
+                        bool mi = Moved.ContainsKey(list[i].Index), mj = Moved.ContainsKey(list[j].Index);
+                        double wi = mi == mj ? 0.5 : (mi ? 1.0 : 0.0);
+                        list[i].P = list[i].P + d * (push * wi);
+                        list[j].P = list[j].P - d * (push * (1 - wi));
+                    }
+                if (!any) break;
+            }
+        }
+
+        public ProngSpot ActiveSpot(List<ProngSpot> spots)
+        {
+            foreach (var s in spots) if (s.Index == Active) return s;
+            return spots.Count > 0 ? spots[0] : null;
+        }
+
+        public void Reset()
+        {
+            Moved.Clear();
+            Deleted.Clear();
+        }
+
+        // Away from the stones it holds (the two nearest), on the girdle plane: where the thickness handle sits.
+        // For a prong between two stones this is straight out of the row
+        public Vector3d Outward(ProngSpot s)
+        {
+            var v = Vector3d.Zero;
+            foreach (var st in Row.OrderBy(x => x.C.DistanceTo(s.P)).Take(2))
+            {
+                var d = s.P - st.C;
+                d = d - s.Up * (d * s.Up);
+                double len = d.Length;
+                if (len < 1e-9) continue;
+                v += d / (len * len);
+            }
+            if (!v.Unitize())
+            {
+                v = Vector3d.CrossProduct(s.Up, Vector3d.ZAxis);
+                if (!v.Unitize()) v = Vector3d.XAxis;
+            }
+            return v;
+        }
+
+        // Size handles stand a bit off the prong, so they do not cover its yellow point
+        public const double HandleGap = 0.6;
+        public Point3d DiaHandle(ProngSpot s) { return s.P + Outward(s) * ((ProngsInLine.Dia / 2 + HandleGap) / Mm); }
+        public Point3d HeightHandle(ProngSpot s) { return s.P + s.Up * ((ProngsInLine.Height + HandleGap) / Mm); }
+        public Point3d DepthHandle(ProngSpot s) { return s.P - s.Up * ((ProngsInLine.Depth + HandleGap) / Mm); }
+
+        // Light mesh of a prong for drawing while the mouse moves (the real solid is built at the end)
+        public Mesh PreviewMesh(ProngSpot s)
+        {
+            double pr = ProngsInLine.Dia / Mm / 2;
+            var top = s.P + s.Up * Math.Max(Tol * 10, ProngsInLine.Height / Mm - pr);
+            var bottom = s.P - s.Up * Math.Max(Tol * 10, ProngsInLine.Depth / Mm - pr);
+            var m = new Mesh();
+            var cyl = new Cylinder(new Circle(new Plane(bottom, s.Up), pr), bottom.DistanceTo(top));
+            var c = Mesh.CreateFromCylinder(cyl, 1, 24);
+            if (c != null) m.Append(c);
+            m.Append(Mesh.CreateFromSphere(new Sphere(top, pr), 24, 12));
+            m.Append(Mesh.CreateFromSphere(new Sphere(bottom, pr), 24, 12));
+            m.Normals.ComputeNormals();
+            return m;
+        }
+    }
+
+    // The prongs and their handles: yellow — move a prong, blue — thickness, green — height, purple — depth
+    class ProngsLiveConduit : DisplayConduit
+    {
+        public ProngsEdit Edit;
+        public List<ProngSpot> Spots = new List<ProngSpot>();
+        public int HeldIndex = -1;
+        public int HeldKind = -1;
+        List<Mesh> m_meshes = new List<Mesh>();
+        static readonly DisplayMaterial Gray = new DisplayMaterial(SColor.FromArgb(190, 190, 195), 0);
+        static readonly DisplayMaterial Gold = new DisplayMaterial(SColor.FromArgb(235, 200, 70), 0);
+        public static readonly SColor Yellow = SColor.FromArgb(255, 215, 0);
+        public static readonly SColor Blue = SColor.FromArgb(30, 110, 255);
+        public static readonly SColor Green = SColor.FromArgb(20, 190, 60);
+        public static readonly SColor Purple = SColor.FromArgb(170, 60, 220);
+
+        public void Set(List<ProngSpot> spots)
+        {
+            Spots = spots;
+            m_meshes = spots.Select(s => Edit.PreviewMesh(s)).ToList();
         }
 
         protected override void CalculateBoundingBox(CalculateBoundingBoxEventArgs e)
         {
-            foreach (var b in Current()) e.IncludeBoundingBox(b.GetBoundingBox(false));
+            foreach (var m in m_meshes) e.IncludeBoundingBox(m.GetBoundingBox(false));
         }
 
         protected override void PostDrawObjects(DrawEventArgs e)
         {
-            foreach (var b in Current()) e.Display.DrawBrepShaded(b, Gray);
+            for (int i = 0; i < m_meshes.Count && i < Spots.Count; i++)
+                e.Display.DrawMeshShaded(m_meshes[i], Spots[i].Index == HeldIndex ? Gold : Gray);
         }
 
         protected override void DrawForeground(DrawEventArgs e)
         {
             e.Display.EnableDepthTesting(false);
-            for (int i = 0; i < Spots.Count; i++)
+            var act = Edit.ActiveSpot(Spots);
+            foreach (var s in Spots)
             {
-                var top = Spots[i].Item1 + Spots[i].Item2 * (ProngsInLine.Height / Mm);
-                e.Display.DrawPoint(top, PointStyle.RoundSimple, i == Held ? 11 : 8,
-                    i == Held ? SColor.FromArgb(255, 220, 40) : SColor.FromArgb(240, 200, 60));
+                bool held = s.Index == HeldIndex && HeldKind == 0;
+                e.Display.DrawPoint(s.P, PointStyle.RoundSimple, held ? 12 : 9, held ? SColor.FromArgb(255, 245, 120) : Yellow);
+            }
+            if (act != null)
+            {
+                e.Display.DrawPoint(Edit.DiaHandle(act), PointStyle.RoundSimple, HeldKind == 1 ? 12 : 9, Blue);
+                e.Display.DrawPoint(Edit.HeightHandle(act), PointStyle.RoundSimple, HeldKind == 2 ? 12 : 9, Green);
+                e.Display.DrawPoint(Edit.DepthHandle(act), PointStyle.RoundSimple, HeldKind == 3 ? 12 : 9, Purple);
+            }
+            // While dragging: the number that is being changed, next to the prong
+            ProngSpot h = Spots.FirstOrDefault(s => s.Index == HeldIndex);
+            if (h != null && HeldKind >= 0)
+            {
+                string text;
+                SColor color;
+                if (HeldKind == 0)
+                {
+                    double hold = ProngsInLine.Hold(Edit.Row, h.P, Edit.Mm);
+                    text = hold.ToString("0.00");
+                    color = hold < 0.05 ? SColor.FromArgb(230, 30, 30) : Blue;
+                }
+                else if (HeldKind == 1) { text = "Ø " + ProngsInLine.Dia.ToString("0.00"); color = Blue; }
+                else if (HeldKind == 2) { text = "высота " + ProngsInLine.Height.ToString("0.00"); color = Green; }
+                else { text = "глубина " + ProngsInLine.Depth.ToString("0.00"); color = Purple; }
+                var at = e.Viewport.WorldToClient(Edit.HeightHandle(h));
+                e.Display.Draw2dText(text, color, new Point2d(at.X + 18, at.Y - 18), false, 30);
             }
             e.Display.EnableDepthTesting(true);
         }
     }
 
-    // While a prong is held it follows the cursor, with its hold on the nearest stone written next to it
-    class ProngMoveGetPoint : GetPoint
+    // Press on a handle, drag with the button held, let go: the prongs change while the mouse moves
+    class ProngsDragGet : GetPoint
     {
-        public List<RowStone> Row;
-        public Vector3d Up;
-        public double Mm, Tol;
+        public ProngsEdit Edit;
+        public ProngsLiveConduit Conduit;
+        public int Kind = -1;
+        public int Index = -1;
+        public bool Changed;
+        ProngSpot m_grab;
 
-        protected override void OnDynamicDraw(GetPointDrawEventArgs e)
+        // Handle under the cursor (within 14 pixels): the nearest one wins, a prong's yellow point on a tie
+        public static void Pick(ProngsEdit edit, List<ProngSpot> spots, RhinoViewport vp, System.Drawing.Point wp,
+            out int kind, out ProngSpot spot)
         {
-            base.OnDynamicDraw(e);
-            var b = ProngsInLine.Prong(e.CurrentPoint, Up, Mm, Tol);
-            if (b != null) e.Display.DrawBrepWires(b, SColor.FromArgb(255, 220, 40), 1);
-            double hold = ProngsInLine.Hold(Row, e.CurrentPoint, Mm);
-            var color = hold < 0.05 ? SColor.FromArgb(230, 30, 30) : SColor.FromArgb(30, 70, 230);
-            e.Display.Draw2dText(hold.ToString("0.00"), color, e.CurrentPoint + Up * (ProngsInLine.Height / Mm), false, 28);
+            kind = -1;
+            spot = null;
+            double best = 14;
+            Func<Point3d, double> px = p =>
+            {
+                var s = vp.WorldToClient(p);
+                return Math.Sqrt((s.X - wp.X) * (s.X - wp.X) + (s.Y - wp.Y) * (s.Y - wp.Y));
+            };
+            var act = edit.ActiveSpot(spots);
+            if (act != null)
+            {
+                var hs = new[] { edit.DiaHandle(act), edit.HeightHandle(act), edit.DepthHandle(act) };
+                for (int k = 0; k < 3; k++)
+                {
+                    double d = px(hs[k]) + 2;
+                    if (d < best) { best = d; kind = k + 1; spot = act; }
+                }
+            }
+            foreach (var s in spots)
+            {
+                double d = px(s.P);
+                if (d < best) { best = d; kind = 0; spot = s; }
+            }
+        }
+
+        protected override void OnMouseDown(GetPointMouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            Pick(Edit, Conduit.Spots, e.Viewport, e.WindowPoint, out Kind, out m_grab);
+            if (Kind < 0) return;
+            Index = m_grab.Index;
+            if (Kind == 0) Edit.Active = Index;
+            Conduit.HeldIndex = Index;
+            Conduit.HeldKind = Kind;
+            e.Viewport.ParentView.Redraw();
+        }
+
+        protected override void OnMouseMove(GetPointMouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (Kind < 0 || !e.LeftButtonDown) return;
+            Line line;
+            if (!e.Viewport.GetFrustumLine(e.WindowPoint.X, e.WindowPoint.Y, out line)) return;
+            if (!Apply(line)) return;
+            Changed = true;
+            Conduit.Set(Edit.Spots());
+            e.Viewport.ParentView.Redraw();
+        }
+
+        // The prong or the size follows the mouse ray
+        public bool Apply(Line ray)
+        {
+            if (m_grab == null) return false;
+            double mm = Edit.Mm;
+            if (Kind == 0 || Kind == 1)
+            {
+                double t;
+                if (!Rhino.Geometry.Intersect.Intersection.LinePlane(ray, new Plane(m_grab.P, m_grab.Up), out t)) return false;
+                var q = ray.PointAt(t);
+                if (Kind == 0) Edit.Moved[Index] = q;
+                else ProngsInLine.Dia = Math.Round(Math.Max(0.2, Math.Min(5, 2 * (q.DistanceTo(m_grab.P) * mm - ProngsEdit.HandleGap))), 2);
+                return true;
+            }
+            var axis = new Line(m_grab.P - m_grab.Up * 1000, m_grab.P + m_grab.Up * 1000);
+            double a, b;
+            if (!Rhino.Geometry.Intersect.Intersection.LineLine(axis, ray, out a, out b)) return false;
+            double h = (axis.PointAt(a) - m_grab.P) * m_grab.Up * mm;
+            if (Kind == 2) ProngsInLine.Height = Math.Round(Math.Max(0, Math.Min(5, h - ProngsEdit.HandleGap)), 2);
+            else ProngsInLine.Depth = Math.Round(Math.Max(0, Math.Min(10, -h - ProngsEdit.HandleGap)), 2);
+            return true;
+        }
+
+        // For tests: grab a handle and drag it along a ray, as the mouse would
+        public void Grab(int kind, ProngSpot spot)
+        {
+            Kind = kind;
+            m_grab = spot;
+            Index = spot.Index;
         }
     }
 
@@ -213,6 +439,9 @@ namespace GoldPlus
     public class GP_ProngsInLine : GoldCommand
     {
         public override string EnglishName { get { return "GP_ProngsInLine"; } }
+
+        // The prongs being edited by hand right now (tests look at it)
+        internal static ProngsEdit Current;
 
         static List<RowStone> Stones(List<StoneOutline> outlines)
         {
@@ -226,48 +455,9 @@ namespace GoldPlus
             var outlines = GP_GemCutter.PickStones(doc, "Выберите камни ряда (Enter — все камни со слоя Gems)");
             if (outlines == null) return Result.Cancel;
             var row = ProngsInLine.Order(Stones(outlines));
+            var edit = new ProngsEdit { Row = row, Mm = mm, Tol = tol };
 
-            if (mode == RunMode.Interactive)
-            {
-                var w = new GoldWindow("крапаны в линию", "Крапаны в линию");
-                w.Section("Крапан, мм");
-                var fDia = w.Number("Диаметр крапана", ProngsInLine.Dia, 0.2, 5, 2, 0.05, 0.3, 1.5);
-                var fHeight = w.Number("Высота над рундистом", ProngsInLine.Height, 0, 5, 2, 0.05, 0, 1.5);
-                var fDepth = w.Number("Глубина под рундистом", ProngsInLine.Depth, 0, 10, 2, 0.1, 0.2, 3);
-                var fGrip = w.Number("Захват камня", ProngsInLine.Grip, 0, 1, 2, 0.01, 0, 0.4);
-                w.Section("Расстановка");
-                var fBoth = w.Toggle("С обеих сторон ряда", ProngsInLine.BothSides);
-                var fEnds = w.Toggle("Крапаны на концах ряда", ProngsInLine.Ends);
-                var fAngle = w.Number("Угол крапанов на концах, °", ProngsInLine.EndAngle, 0, 90, 0, 1, 0, 80);
-                Action pull = () =>
-                {
-                    ProngsInLine.Dia = fDia.Value; ProngsInLine.Height = fHeight.Value; ProngsInLine.Depth = fDepth.Value;
-                    ProngsInLine.Grip = fGrip.Value; ProngsInLine.BothSides = fBoth.Value; ProngsInLine.Ends = fEnds.Value;
-                    ProngsInLine.EndAngle = fAngle.Value;
-                };
-                w.OnInfo(() =>
-                {
-                    pull();
-                    return string.Format("Камней в ряду: {0}, крапанов: {1}.\nПосле «ДАЛЕЕ» любой крапан можно передвинуть за жёлтую ручку.",
-                        row.Count, ProngsInLine.Positions(row, mm).Count);
-                });
-                w.OnPreview(() =>
-                {
-                    pull();
-                    var set = new PreviewSet();
-                    foreach (var s in ProngsInLine.Positions(row, mm))
-                    {
-                        var b = ProngsInLine.Prong(s.Item1, s.Item2, mm, tol);
-                        if (b != null) set.Breps.Add(b);
-                    }
-                    return set;
-                });
-                if (!w.Run(doc, "ДАЛЕЕ")) return Result.Cancel;
-                pull();
-            }
-
-            var spots = ProngsInLine.Positions(row, mm);
-            if (mode == RunMode.Interactive) spots = MoveProngs(doc, row, spots, mm, tol);
+            List<ProngSpot> spots = mode == RunMode.Interactive ? EditByHand(doc, edit) : edit.Spots();
             if (spots == null) return Result.Cancel;
 
             var attr = doc.CreateDefaultAttributes();
@@ -275,7 +465,7 @@ namespace GoldPlus
             var ids = new List<Guid>();
             foreach (var s in spots)
             {
-                var b = ProngsInLine.Prong(s.Item1, s.Item2, mm, tol);
+                var b = ProngsInLine.Prong(s.P, s.Up, mm, tol);
                 if (b != null) ids.Add(doc.Objects.AddBrep(b, attr));
             }
             if (ids.Count > 1) doc.Groups.Add(ids);
@@ -284,74 +474,85 @@ namespace GoldPlus
             return ids.Count > 0 ? Result.Success : Result.Failure;
         }
 
-        // Click a prong's yellow handle, click its new place; the hold on the nearest stone is shown while moving
-        static List<Tuple<Point3d, Vector3d>> MoveProngs(RhinoDoc doc, List<RowStone> row, List<Tuple<Point3d, Vector3d>> spots,
-            double mm, double tol)
+        // No window: the prongs stand on the stones right away and are pulled by hand.
+        // Settings are also in the command line. Enter — make the prongs, Esc — cancel.
+        static List<ProngSpot> EditByHand(RhinoDoc doc, ProngsEdit edit)
         {
-            spots = spots.ToList();
-            var conduit = new ProngsConduit { Spots = spots, Mm = mm, Tol = tol, Enabled = true };
+            var conduit = new ProngsLiveConduit { Edit = edit };
+            conduit.Set(edit.Spots());
+            conduit.Enabled = true;
+            Current = edit;
             try
             {
                 while (true)
                 {
-                    conduit.Held = -1;
-                    conduit.Spots = spots.ToList();
+                    conduit.HeldIndex = -1;
+                    conduit.HeldKind = -1;
+                    conduit.Set(edit.Spots());
                     doc.Views.Redraw();
-                    var gp = new GetPoint();
-                    gp.SetCommandPrompt("Кликните жёлтую ручку крапана, чтобы передвинуть его. Enter — готово");
+                    var gp = new ProngsDragGet { Edit = edit, Conduit = conduit };
+                    gp.SetCommandPrompt(string.Format(
+                        "Тяните мышкой: жёлтая — крапан, синяя — толщина ({0:0.00}), зелёная — высота ({1:0.00}), фиолетовая — глубина ({2:0.00}). Enter — создать",
+                        ProngsInLine.Dia, ProngsInLine.Height, ProngsInLine.Depth));
                     gp.AcceptNothing(true);
-                    var r = gp.Get();
-                    if (r == GetResult.Nothing || r == GetResult.Cancel) return spots;
-                    if (r != GetResult.Point) return spots;
-                    int k = Nearest(gp, spots, mm);
-                    if (k < 0)
+                    gp.PermitObjectSnap(false);
+                    var oDia = new OptionDouble(ProngsInLine.Dia, 0.2, 5);
+                    var oHeight = new OptionDouble(ProngsInLine.Height, 0, 5);
+                    var oDepth = new OptionDouble(ProngsInLine.Depth, 0, 10);
+                    var oGrip = new OptionDouble(ProngsInLine.Grip, 0, 1);
+                    var oAngle = new OptionDouble(ProngsInLine.EndAngle, 0, 90);
+                    var oGap = new OptionDouble(ProngsInLine.MinGap, 0, 2);
+                    var tBoth = new OptionToggle(ProngsInLine.BothSides, "No", "Yes");
+                    var tEnds = new OptionToggle(ProngsInLine.Ends, "No", "Yes");
+                    gp.AddOptionDouble("Diameter", ref oDia);
+                    gp.AddOptionDouble("Height", ref oHeight);
+                    gp.AddOptionDouble("Depth", ref oDepth);
+                    gp.AddOptionDouble("Grip", ref oGrip);
+                    gp.AddOptionToggle("BothSides", ref tBoth);
+                    gp.AddOptionToggle("Ends", ref tEnds);
+                    gp.AddOptionDouble("EndAngle", ref oAngle);
+                    gp.AddOptionDouble("MinGap", ref oGap);
+                    int optDelete = gp.AddOption("Delete");
+                    int optReset = gp.AddOption("Reset");
+                    var r = gp.Get(true);
+                    if (r == GetResult.Nothing) return edit.Spots();
+                    if (r == GetResult.Option)
                     {
-                        RhinoApp.WriteLine("Рядом с кликом нет ручки крапана.");
+                        ProngsInLine.Dia = oDia.CurrentValue;
+                        ProngsInLine.Height = oHeight.CurrentValue;
+                        ProngsInLine.Depth = oDepth.CurrentValue;
+                        ProngsInLine.Grip = oGrip.CurrentValue;
+                        ProngsInLine.EndAngle = oAngle.CurrentValue;
+                        ProngsInLine.MinGap = oGap.CurrentValue;
+                        ProngsInLine.BothSides = tBoth.CurrentValue;
+                        ProngsInLine.Ends = tEnds.CurrentValue;
+                        if (gp.OptionIndex() == optDelete)
+                        {
+                            var a = edit.ActiveSpot(edit.Spots());
+                            if (a != null) { edit.Deleted.Add(a.Index); edit.Active = -1; }
+                        }
+                        else if (gp.OptionIndex() == optReset) edit.Reset();
                         continue;
                     }
-                    conduit.Held = k;
-                    doc.Views.Redraw();
-                    var spot = spots[k];
-                    var mv = new ProngMoveGetPoint { Row = row, Up = spot.Item2, Mm = mm, Tol = tol };
-                    // The prong moves on its girdle plane
-                    mv.Constrain(new Plane(spot.Item1, spot.Item2), false);
-                    mv.SetCommandPrompt("Новое место крапана (число — насколько он заходит на камень, мм)");
-                    if (mv.Get() == GetResult.Point)
+                    if (r != GetResult.Point) return null;
+                    if (gp.Changed && gp.Kind == 0)
                     {
-                        spots[k] = Tuple.Create(mv.Point(), spot.Item2);
-                        RhinoApp.WriteLine(string.Format("Захват камня: {0:0.00} мм", ProngsInLine.Hold(row, mv.Point(), mm)));
+                        var s = edit.Spots().FirstOrDefault(x => x.Index == gp.Index);
+                        if (s != null) RhinoApp.WriteLine(string.Format("Захват камня: {0:0.00} мм", ProngsInLine.Hold(edit.Row, s.P, edit.Mm)));
+                    }
+                    else if (!gp.Changed && gp.Kind == 0)
+                    {
+                        // A plain click on a prong makes it active: its size handles appear on it
+                        edit.Active = gp.Index;
                     }
                 }
             }
             finally
             {
+                Current = null;
                 conduit.Enabled = false;
                 doc.Views.Redraw();
             }
-        }
-
-        static int Nearest(GetPoint gp, List<Tuple<Point3d, Vector3d>> spots, double mm)
-        {
-            Func<int, Point3d> handle = i => spots[i].Item1 + spots[i].Item2 * (ProngsInLine.Height / mm);
-            int best = -1;
-            double bestD = ProngsInLine.Dia / mm;
-            for (int i = 0; i < spots.Count; i++)
-            {
-                double d = Math.Min(gp.Point().DistanceTo(handle(i)), gp.Point().DistanceTo(spots[i].Item1));
-                if (d < bestD) { bestD = d; best = i; }
-            }
-            if (best >= 0) return best;
-            var view = gp.View();
-            if (view == null) return -1;
-            var click = gp.Point2d();
-            double bestPx = 15;
-            for (int i = 0; i < spots.Count; i++)
-            {
-                var sc = view.ActiveViewport.WorldToClient(handle(i));
-                double px = Math.Sqrt((sc.X - click.X) * (sc.X - click.X) + (sc.Y - click.Y) * (sc.Y - click.Y));
-                if (px < bestPx) { bestPx = px; best = i; }
-            }
-            return best;
         }
     }
 }

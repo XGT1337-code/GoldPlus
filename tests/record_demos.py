@@ -230,6 +230,8 @@ class Recorder(object):
         g = SD.Graphics.FromImage(bmp)
         g.SmoothingMode = SD.Drawing2D.SmoothingMode.AntiAlias
         g.TextRenderingHint = SD.Text.TextRenderingHint.AntiAliasGridFit
+        if getattr(self, "show_cursor", False):
+            draw_cursor(g)
         # Command badge, top left
         badge = SD.Rectangle(20, 20, int(g.MeasureString(self.title, self.badge).Width) + 30, 44)
         g.FillRectangle(SD.SolidBrush(SD.Color.FromArgb(230, 232, 186, 92)), badge)
@@ -326,6 +328,139 @@ def run_with_window(rec, macro, steps, after=False):
         System.AppDomain.CurrentDomain.FirstChanceException -= fc
     log.append({"macro": macro, "ok": bool(ok), "window_seen": state["t0"] is not None, "errors": errors,
                 "history": (Rhino.RhinoApp.CommandHistoryWindowText or "")[-800:]})
+
+
+# ---------------- real mouse (for commands edited by dragging in the viewport)
+_user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+_user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+_user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+_user32.BringWindowToTop.argtypes = [wintypes.HWND]
+MOUSE_MOVE, LEFT_DOWN, LEFT_UP = 0x0001, 0x0002, 0x0004
+_arrow = None
+
+
+def cursor_pos():
+    p = wintypes.POINT()
+    _user32.GetCursorPos(ctypes.byref(p))
+    return p.x, p.y
+
+
+def draw_cursor(g):
+    # Arrow where the mouse is, so a drag can be seen in the video
+    global _arrow
+    rect = window_rect(Rhino.RhinoApp.MainWindowHandle().ToInt64())
+    if rect is None:
+        return
+    x, y = cursor_pos()
+    x -= rect[0]
+    y -= rect[1]
+    pts = [(0, 0), (0, 26), (7, 20), (12, 31), (17, 29), (12, 18), (21, 18)]
+    poly = System.Array[SD.PointF]([SD.PointF(x + a, y + b) for a, b in pts])
+    g.FillPolygon(SD.Brushes.White, poly)
+    g.DrawPolygon(SD.Pens.Black, poly)
+
+
+_user32.WindowFromPoint.argtypes = [wintypes.POINT]
+_user32.WindowFromPoint.restype = wintypes.HWND
+_user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+
+
+def bring_rhino_front():
+    # Windows lets a background app take the front only right after a key press: tap Alt first
+    hwnd = Rhino.RhinoApp.MainWindowHandle().ToInt64()
+    _user32.keybd_event(0x12, 0, 0, 0)
+    _user32.keybd_event(0x12, 0, 2, 0)
+    _user32.ShowWindow(hwnd, 5)
+    _user32.BringWindowToTop(hwnd)
+    _user32.SetForegroundWindow(hwnd)
+    for _ in range(10):
+        Rhino.RhinoApp.Wait()
+        System.Threading.Thread.Sleep(50)
+
+
+def over_rhino(at):
+    hwnd = _user32.WindowFromPoint(wintypes.POINT(int(at[0]), int(at[1])))
+    pid = wintypes.DWORD()
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value == System.Diagnostics.Process.GetCurrentProcess().Id
+
+
+def to_screen(pt):
+    vp = doc.Views.ActiveView.ActiveViewport
+    c = vp.ClientToScreen(vp.WorldToClient(pt))
+    return int(round(c.X)), int(round(c.Y))
+
+
+def drag_ops(start, end, steps=22):
+    # Press at start, move with the button held, let go at end
+    ops = [("move", start), ("down", start)]
+    for i in range(1, steps + 1):
+        t = float(i) / steps
+        ops.append(("move", (start[0] + (end[0] - start[0]) * t, start[1] + (end[1] - start[1]) * t)))
+    ops += [("move", end), ("up", end), ("wait", None), ("wait", None)]
+    return ops
+
+
+def run_with_drags(rec, macro, steps):
+    # Runs a command that is edited with the mouse; steps = (caption, fn) where fn() gives mouse ops.
+    # Every tick does one op and saves a frame
+    state = {"i": 0, "ops": [], "done": False}
+    timer = Eto.Forms.UITimer()
+    timer.Interval = 0.05
+    bring_rhino_front()
+
+    def tick(sender, e):
+        try:
+            if not state["ops"]:
+                if state["i"] >= len(steps):
+                    if not state["done"]:
+                        state["done"] = True
+                        Rhino.RhinoApp.SendKeystrokes("", True)
+                    return
+                caption, fn = steps[state["i"]]
+                state["i"] += 1
+                if caption:
+                    rec.caption = caption
+                state["ops"] = list(fn()) if fn else [("wait", None)] * 20
+            op, at = state["ops"].pop(0)
+            if at is not None:
+                _user32.SetCursorPos(int(at[0]), int(at[1]))
+            if op == "move":
+                _user32.mouse_event(MOUSE_MOVE, 0, 0, 0, 0)
+            elif op == "down":
+                # Click only into Rhino: if anything else is under the cursor, stop the drags
+                if not over_rhino(at):
+                    log.append({"drag_skipped": "not Rhino under the cursor", "at": list(at)})
+                    state["ops"] = []
+                    state["i"] = len(steps)
+                    return
+                _user32.mouse_event(LEFT_DOWN, 0, 0, 0, 0)
+            elif op == "up":
+                _user32.mouse_event(LEFT_UP, 0, 0, 0, 0)
+            rec.capture()
+        except Exception:
+            log.append({"tick_error": traceback.format_exc()})
+            state["ops"] = []
+    timer.Elapsed += tick
+    rec.show_cursor = True
+    timer.Start()
+    Rhino.RhinoApp.ClearCommandHistoryWindow()
+    try:
+        ok = Rhino.RhinoApp.RunScript(macro, True)
+    finally:
+        timer.Stop()
+        rec.show_cursor = False
+    log.append({"macro": macro, "ok": bool(ok), "history": (Rhino.RhinoApp.CommandHistoryWindowText or "")[-800:]})
+
+
+def rget(o, name):
+    t = o.GetType()
+    f = t.GetField(name)
+    return f.GetValue(o) if f is not None else t.GetProperty(name).GetValue(o)
+
+
+def rcall(o, name, *args):
+    return o.GetType().GetMethod(name).Invoke(o, System.Array[System.Object](list(args)) if args else None)
 
 
 def demo(name, title, fn):
@@ -605,24 +740,61 @@ def d_bezel(rec):
 
 def d_prongs_in_line(rec):
     plate = add(Box(BoundingBox(Point3d(-3.5, -3.5, -2.4), Point3d(23.3, 3.5, -1.4))).ToBrep())
-    gems = [add(gem(i * 3.3, 0, 0, 3.0), name="pl_%d" % i, layer_name="Gems") for i in range(7)]
-    view_on([plate] + gems, Vector3d(-0.35, 1, -0.75))
+    gems = [add(gem(i * 3.3, 0, 0, 3.0), name="pl_%d" % i, layer_name="Gems") for i in range(5)]
+    view_on(gems[:3], Vector3d(-0.3, 1, -1.1))
+    # Fixed start values, so the drags below always land the same way
+    t = gp_type("ProngsInLine")
+    for name, v in (("Dia", 0.8), ("Height", 0.5), ("Depth", 1.0), ("Grip", 0.15), ("EndAngle", 40.0)):
+        t.GetField(name, FLAGS).SetValue(None, v)
     rec.hold(1.0, "Крапаны в линию: GP_ProngsInLine")
-    rec.hold(1.2, "Выбираем ряд камней")
-    # With a 0.9 mm prong and 0.15 grip the first gap prong stands at (1.65, 0.72) with its handle 0.5 mm up
-    run_with_window(rec, "_GP_ProngsInLine " + " ".join("_-SelName pl_%d" % i for i in range(7)) + " _Enter", [
-        (0.3, None, "Крапаны между соседними камнями с двух сторон и пара на концах"),
-        (1.8, set_field("Диаметр крапана", 0.9), "Диаметр 0.9 мм"),
-        (3.2, set_field("Высота над рундистом", 0.5), "Высота над рундистом 0.5 мм"),
-        (4.6, set_field("Угол крапанов на концах, °", 30.0), "Угол крапанов на концах"),
-        (6.0, press("ДАЛЕЕ"), "ДАЛЕЕ"),
-        (7.2, None, "Теперь любой крапан можно передвинуть за жёлтую ручку"),
-        (8.6, keys("1.65,0.719,0.5"), "Берём ручку крапана"),
-        (10.0, keys("1.65,1.15,0"), "Отвели в сторону: захват красный — крапан почти не держит камни"),
-        (11.8, keys("1.65,1.15,0.5"), "Берём снова"),
-        (13.2, keys("1.65,0.72,0"), "Вернули на место: захват синий"),
-        (14.8, keys(""), "Enter — крапаны готовы"),
-    ], after=True)
+    rec.hold(1.0, "Выбираем ряд камней")
+    edit = lambda: gp_type("GP_ProngsInLine").GetField("Current", FLAGS).GetValue(None)
+    keep = {}
+
+    def spot(e):
+        # The first prong between stones 1 and 2 (it stands on the +Y side)
+        return [s for s in rcall(e, "Spots") if rget(s, "Index") == 0][0]
+
+    def move_out():
+        e = edit()
+        s = spot(e)
+        p = rget(s, "P")
+        keep["p"] = p
+        out = rcall(e, "Outward", s)
+        return drag_ops(to_screen(p), to_screen(p + out * 0.9))
+
+    def move_back():
+        e = edit()
+        s = spot(e)
+        keep["moved_mm"] = round(rget(s, "P").DistanceTo(keep["p"]), 3)
+        keep["dia_after_move"] = t.GetField("Dia", FLAGS).GetValue(None)
+        return drag_ops(to_screen(rget(s, "P")), to_screen(keep["p"]))
+
+    def thicker():
+        e = edit()
+        s = spot(e)
+        h = rcall(e, "DiaHandle", s)
+        return drag_ops(to_screen(h), to_screen(rget(s, "P") + rcall(e, "Outward", s) * (0.55 + 0.6)))
+
+    def taller():
+        e = edit()
+        s = spot(e)
+        h = rcall(e, "HeightHandle", s)
+        return drag_ops(to_screen(h), to_screen(rget(s, "P") + rget(s, "Up") * (0.9 + 0.6)))
+
+    run_with_drags(rec, "_GP_ProngsInLine " + " ".join("_-SelName pl_%d" % i for i in range(5)) + " _Enter", [
+        ("Окна нет: крапаны сразу стоят на камнях, у каждого жёлтая точка", None),
+        ("Зажали жёлтую точку и тянем: крапан едет, захват красный — почти не держит", move_out),
+        ("Тянем обратно: захват синий — держит оба камня", move_back),
+        ("Синяя точка — толщина всех крапанов", thicker),
+        ("Зелёная точка — высота над камнем", taller),
+        ("Enter — крапаны готовы", None),
+    ])
+    prongs = [o for o in doc.Objects if doc.Layers[o.Attributes.LayerIndex].Name == "Prongs"]
+    sizes = sorted(set(round(o.Geometry.GetBoundingBox(True).Diagonal.X, 2) for o in prongs))
+    log.append({"prongs_in_line": len(prongs), "dia_sizes": sizes, "moved_mm": keep.get("moved_mm"),
+                "dia_after_move": keep.get("dia_after_move"),
+                "dia": t.GetField("Dia", FLAGS).GetValue(None), "height": t.GetField("Height", FLAGS).GetValue(None)})
     rec.hold(2.4, "Готово: крапаны на слое Prongs, каждый держит два камня")
 
 

@@ -774,6 +774,29 @@ def t_prongs_in_line():
     return passed, "prongs=%d solid=%s centers x=%s" % (len(prongs), solid, mids), h
 
 
+def t_prongs_apart():
+    # Small stones and thick prongs: automatic prongs never run into each other (clear gap >= MinGap 0.1 mm)
+    # and still reach the stones
+    res = []
+    try:
+        for d, step, dia in ((1.0, 1.1, 0.5), (1.0, 1.3, 0.8), (1.0, 1.0, 1.0)):
+            clear()
+            setf("ProngsInLine", "Dia", dia)
+            for i in range(5):
+                add(gem(i * step, 0, 0, d), name="pa_%d" % i, layer_name="Gems")
+            ok, h = run("_-GP_ProngsInLine " + " ".join("_-SelName pa_%d" % i for i in range(5)) + " _Enter")
+            cs = [b.GetBoundingBox(True).Center for b in layer_breps("Prongs")]
+            cs = [Point3d(c.X, c.Y, 0) for c in cs]
+            gap = min(cs[i].DistanceTo(cs[j]) for i in range(len(cs)) for j in range(i + 1, len(cs))) - dia
+            # Each prong still overlaps the nearest stone's girdle
+            hold = min(dia / 2 - (min(c.DistanceTo(Point3d(i * step, 0, 0)) for i in range(5)) - d / 2) for c in cs)
+            res.append((ok, len(cs), round(gap, 3), round(hold, 3)))
+    finally:
+        setf("ProngsInLine", "Dia", 0.8)
+    passed = all(ok and n > 0 and gap >= 0.099 and hold > 0 for ok, n, gap, hold in res)
+    return passed, "(ok, prongs, clear gap, min hold) = %s" % res, ""
+
+
 def t_support_gumball():
     # The gumball on a bridge: scale grips change the thickness, arrows move the bow
     bs = gp_type("BridgeShape")
@@ -864,7 +887,7 @@ def main():
                t_ring_engrave, t_export_each_stl, t_prong_builder, t_flow_mesh, t_prong_history_and_edit, t_gems_on_curve, t_simulation,
                t_help_pages, t_ring_profile, t_rope, t_cathedral,
                t_support, t_sprue, t_gem_cutter_and_bezel, t_prongs_in_line,
-               t_support_gumball, t_live_window, t_curve_unroll):
+               t_prongs_apart, t_support_gumball, t_live_window, t_curve_unroll):
         test(fn)
     passed = sum(1 for r in results if r.get("passed"))
     results.append({"summary": "%d/%d passed" % (passed, len(results))})
