@@ -205,8 +205,9 @@ class Recorder(object):
         self.dir = os.path.join(FRAMES, name)
         if not os.path.isdir(self.dir):
             os.makedirs(self.dir)
-        for f in os.listdir(self.dir):
-            os.remove(os.path.join(self.dir, f))
+        if not os.environ.get("GP_TIMING"):
+            for f in os.listdir(self.dir):
+                os.remove(os.path.join(self.dir, f))
         self.title = title
         self.caption = ""
         self.n = 0
@@ -217,6 +218,10 @@ class Recorder(object):
         self.params.Param[0] = SD.Imaging.EncoderParameter(SD.Imaging.Encoder.Quality, System.Int64(88))
 
     def capture(self):
+        # GP_TIMING=1: only measure how fast windows open, no frames
+        if os.environ.get("GP_TIMING"):
+            self.n += 1
+            return
         bmp = grab_rhino()
         if bmp is None:
             main = Rhino.UI.RhinoEtoApp.MainWindow
@@ -252,6 +257,8 @@ class Recorder(object):
     def hold(self, seconds, caption=None):
         if caption is not None:
             self.caption = caption
+        if os.environ.get("GP_TIMING"):
+            seconds = min(seconds, 0.2)
         end = time.time() + seconds
         while time.time() < end:
             Rhino.RhinoApp.Wait()
@@ -268,7 +275,7 @@ def keys(text):
 def run_with_window(rec, macro, steps, after=False):
     # Runs the command; while its window is open, plays the steps (seconds after it appeared, action, caption).
     # after=True: steps also continue once the window is closed (clicks typed with keys())
-    state = {"t0": None, "i": 0, "moved": False, "after": after}
+    state = {"t0": None, "i": 0, "moved": False, "after": after, "t_run": time.time(), "open_s": None}
     timer = Eto.Forms.UITimer()
     timer.Interval = 0.1
 
@@ -295,6 +302,8 @@ def run_with_window(rec, macro, steps, after=False):
                     state["moved"] = True
                 if state["t0"] is None:
                     state["t0"] = time.time()
+                    # How long the window took to appear after the command started
+                    state["open_s"] = round(state["t0"] - state["t_run"], 2)
                 el = time.time() - state["t0"]
                 while state["i"] < len(steps) and steps[state["i"]][0] <= el:
                     _, action, caption = steps[state["i"]]
@@ -317,6 +326,7 @@ def run_with_window(rec, macro, steps, after=False):
     fc = System.EventHandler[System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs](first_chance)
     System.AppDomain.CurrentDomain.FirstChanceException += fc
     try:
+        state["t_run"] = time.time()
         ok = Rhino.RhinoApp.RunScript(macro, True)
         # Live windows stay open after the command has ended: keep filming until the window is closed
         end = time.time() + 60
@@ -326,7 +336,7 @@ def run_with_window(rec, macro, steps, after=False):
     finally:
         timer.Stop()
         System.AppDomain.CurrentDomain.FirstChanceException -= fc
-    log.append({"macro": macro, "ok": bool(ok), "window_seen": state["t0"] is not None, "errors": errors,
+    log.append({"macro": macro, "ok": bool(ok), "window_seen": state["t0"] is not None, "open_s": state["open_s"], "errors": errors,
                 "history": (Rhino.RhinoApp.CommandHistoryWindowText or "")[-800:]})
 
 
@@ -415,7 +425,9 @@ def run_with_drags(rec, macro, steps):
                 if state["i"] >= len(steps):
                     if not state["done"]:
                         state["done"] = True
-                        Rhino.RhinoApp.SendKeystrokes("", True)
+                        # Enter ends the command; only while it runs (an extra Enter would repeat it)
+                        if Rhino.Commands.Command.InCommand():
+                            Rhino.RhinoApp.SendKeystrokes("", True)
                     return
                 caption, fn = steps[state["i"]]
                 state["i"] += 1
@@ -744,7 +756,8 @@ def d_prongs_in_line(rec):
     view_on(gems[:3], Vector3d(-0.3, 1, -1.1))
     # Fixed start values, so the drags below always land the same way
     t = gp_type("ProngsInLine")
-    for name, v in (("Dia", 0.8), ("Height", 0.5), ("Depth", 1.0), ("Grip", 0.15), ("EndAngle", 40.0)):
+    for name, v in (("Dia", 0.8), ("Height", 0.5), ("Depth", 1.0), ("Grip", 0.15), ("EndAngle", 40.0), ("Double", False),
+                    ("Head", 0), ("Rail", False), ("BothSides", True), ("Ends", True), ("EndCount", 2), ("Seat", False), ("Union", False)):
         t.GetField(name, FLAGS).SetValue(None, v)
     rec.hold(1.0, "Крапаны в линию: GP_ProngsInLine")
     rec.hold(1.0, "Выбираем ряд камней")
@@ -782,20 +795,40 @@ def d_prongs_in_line(rec):
         h = rcall(e, "HeightHandle", s)
         return drag_ops(to_screen(h), to_screen(rget(s, "P") + rget(s, "Up") * (0.9 + 0.6)))
 
+    def panel_set(caption, value):
+        def fn():
+            w = current_window()
+            if w is not None:
+                call(w, "SetField", caption, value)
+            return [("wait", None)] * 26
+        return fn
+
+    def press_panel(text):
+        def fn():
+            w = current_window()
+            if w is not None:
+                call(w, "Press", text)
+            return [("wait", None)] * 4
+        return fn
+
     run_with_drags(rec, "_GP_ProngsInLine " + " ".join("_-SelName pl_%d" % i for i in range(5)) + " _Enter", [
         ("Окна нет: крапаны сразу стоят на камнях, у каждого жёлтая точка", None),
         ("Зажали жёлтую точку и тянем: крапан едет, захват красный — почти не держит", move_out),
         ("Тянем обратно: захват синий — держит оба камня", move_back),
         ("Синяя точка — толщина всех крапанов", thicker),
         ("Зелёная точка — высота над камнем", taller),
-        ("Enter — крапаны готовы", None),
+        ("Справа панель: «Двойные» — у каждого камня свои крапаны с обеих сторон", panel_set("Крапаны между камнями", 1)),
+        ("Головка «Шарик»", panel_set("Головка", 1)),
+        ("Нижняя планка соединяет крапаны снизу", panel_set("Нижняя планка (соединить крапаны снизу)", True)),
+        ("Захват видно у всех крапанов", panel_set("Показывать захват у всех крапанов", True)),
+        ("СОЗДАТЬ — крапаны готовы", press_panel("СОЗДАТЬ")),
     ])
     prongs = [o for o in doc.Objects if doc.Layers[o.Attributes.LayerIndex].Name == "Prongs"]
     sizes = sorted(set(round(o.Geometry.GetBoundingBox(True).Diagonal.X, 2) for o in prongs))
     log.append({"prongs_in_line": len(prongs), "dia_sizes": sizes, "moved_mm": keep.get("moved_mm"),
                 "dia_after_move": keep.get("dia_after_move"),
                 "dia": t.GetField("Dia", FLAGS).GetValue(None), "height": t.GetField("Height", FLAGS).GetValue(None)})
-    rec.hold(2.4, "Готово: крапаны на слое Prongs, каждый держит два камня")
+    rec.hold(2.4, "Готово: крапаны на слое Prongs")
 
 
 def d_gems_on_curve(rec):

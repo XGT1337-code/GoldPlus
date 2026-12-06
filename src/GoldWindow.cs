@@ -313,9 +313,33 @@ namespace GoldPlus
         T Add<T>(T f) where T : Field
         {
             m_fields[f.Caption] = f;
-            f.Changed += Refresh;
+            f.Changed += RequestRefresh;
             return f;
         }
+
+        // Many changes in a row (a slider being dragged, a stepper held) make one recalculation, a moment later,
+        // so the window does not freeze on heavy previews
+        UITimer m_debounce;
+        bool m_closed;
+
+        public void RequestRefresh()
+        {
+            if (m_closed) return;
+            if (m_debounce == null)
+            {
+                m_debounce = new UITimer { Interval = 0.05 };
+                m_debounce.Elapsed += (s, e) =>
+                {
+                    m_debounce.Stop();
+                    Refresh();
+                };
+            }
+            m_debounce.Stop();
+            m_debounce.Start();
+        }
+
+        // Called after every recalculation (tools that draw their own preview read the fields here)
+        public event Action Changed;
 
         public NumberField Number(string caption, double value, double min, double max, int decimals, double step,
             double sliderMin = 0, double sliderMax = 0)
@@ -405,7 +429,7 @@ namespace GoldPlus
             var b = new GoldButton(text, false, 160, 32);
             b.Click += (s, e) =>
             {
-                uint undo = m_host != null ? m_doc.BeginUndoRecord(text) : 0;
+                uint undo = m_host != null && !m_tool ? m_doc.BeginUndoRecord(text) : 0;
                 try { click(); }
                 finally { if (undo != 0) m_doc.EndUndoRecord(undo); }
                 Refresh();
@@ -416,8 +440,10 @@ namespace GoldPlus
 
         public void Refresh()
         {
+            if (m_closed) return;
             try
             {
+                if (Changed != null) Changed();
                 if (m_infoFn != null) m_info.Text = m_infoFn();
                 if (m_preview != null && m_live) ShowPreview();
             }
@@ -459,7 +485,9 @@ namespace GoldPlus
             row.Cells.Add(main);
             m_layout.AddRow(new TableLayout { Spacing = new Size(8, 0), Rows = { row } });
             Content = m_layout;
-            Refresh();
+            // The window shows at once; the preview is calculated right after it appears
+            if (m_infoFn != null && m_preview == null) Refresh();
+            Shown += (s, e) => RequestRefresh();
             Current = this;
             bool debug = Environment.GetEnvironmentVariable("GP_DEBUG") != null;
             if (debug) RhinoApp.WriteLine("[GoldWindow] show " + Title);
@@ -477,6 +505,8 @@ namespace GoldPlus
             }
             finally
             {
+                m_closed = true;
+                if (m_debounce != null) m_debounce.Stop();
                 Current = null;
                 m_conduit.Enabled = false;
                 doc.Views.Redraw();
@@ -546,11 +576,69 @@ namespace GoldPlus
                 Refresh();
             };
             m_watch.Start();
-            Refresh();
+            if (m_infoFn != null && m_preview == null) Refresh();
+            m_host.Shown += (s, e) => RequestRefresh();
             Current = this;
             m_host.Show();
             return Rhino.Commands.Result.Success;
         }
+
+        // ---------------- tool panel
+        // A window next to a command that keeps running (dragging in the viewport): no undo steps of its own,
+        // the buttons only tell the command what to do
+        bool m_tool;
+
+        public void ShowTool(RhinoDoc doc, string primary, Action primaryClick, string secondary, Action secondaryClick)
+        {
+            m_doc = doc;
+            m_tool = true;
+            m_layout.AddRow(m_info);
+            var main = new GoldButton(primary, true, 150, 38);
+            main.Click += (s, e) => primaryClick();
+            m_buttons[primary] = main;
+            var row = new TableRow();
+            row.Cells.Add(new TableCell(null, true));
+            var cancel = new GoldButton(secondary, false, 100, 38);
+            cancel.Click += (s, e) => secondaryClick();
+            m_buttons[secondary] = cancel;
+            row.Cells.Add(cancel);
+            row.Cells.Add(main);
+            m_layout.AddRow(new TableLayout { Spacing = new Size(8, 0), Rows = { row } });
+            m_host = new Form { Owner = Rhino.UI.RhinoEtoApp.MainWindow, ShowInTaskbar = false, Minimizable = false, Maximizable = false };
+            GoldUI.Style(m_host, Title);
+            m_host.Content = new Scrollable { Content = m_layout, Border = BorderType.None, ExpandContentWidth = true };
+            m_host.Closed += (s, e) =>
+            {
+                bool byUser = m_host != null;
+                m_closed = true;
+                if (m_debounce != null) m_debounce.Stop();
+                m_host = null;
+                if (Current == this) Current = null;
+                if (byUser) secondaryClick();
+            };
+            Current = this;
+            Refresh();
+            m_host.Show();
+            // Right side of Rhino, like the parameters panel in Matrix
+            var mw = Rhino.UI.RhinoEtoApp.MainWindow.Bounds;
+            var sz = m_host.Size;
+            int h = Math.Min(sz.Height, mw.Height - 160);
+            m_host.Size = new Size(sz.Width + 20, h);
+            m_host.Location = new Eto.Drawing.Point(mw.Right - m_host.Width - 30, mw.Y + 130);
+        }
+
+        public void CloseTool()
+        {
+            if (m_host == null) return;
+            var h = m_host;
+            m_host = null;
+            m_closed = true;
+            if (m_debounce != null) m_debounce.Stop();
+            if (Current == this) Current = null;
+            try { h.Close(); } catch { }
+        }
+
+        public void Info(string text) { m_info.Text = text; }
 
         void OnModel(object sender, Rhino.DocObjects.RhinoObjectEventArgs e) { m_dirty = true; }
 
@@ -599,6 +687,8 @@ namespace GoldPlus
 
         void Detach()
         {
+            m_closed = true;
+            if (m_debounce != null) m_debounce.Stop();
             RhinoDoc.ReplaceRhinoObject -= OnReplace;
             RhinoDoc.AddRhinoObject -= OnModel;
             RhinoDoc.DeleteRhinoObject -= OnModel;

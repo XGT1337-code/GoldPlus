@@ -797,6 +797,119 @@ def t_prongs_apart():
     return passed, "(ok, prongs, clear gap, min hold) = %s" % res, ""
 
 
+PIL_DEFAULTS = (("Double", False), ("BothSides", True), ("Flip", False), ("Ends", True), ("EndCount", 2),
+                ("Dia", 0.8), ("Height", 0.5), ("Depth", 1.0), ("Grip", 0.15), ("Head", 0), ("Taper", 0.0),
+                ("Lean", 0.0), ("MinGap", 0.1), ("Rail", False), ("Seat", False), ("Union", False))
+
+
+def pil_reset():
+    for k, v in PIL_DEFAULTS:
+        setf("ProngsInLine", k, v)
+
+
+def t_prongs_options():
+    # Every option of prongs in line, scripted: count of solids and that each is a closed solid
+    res = {}
+    try:
+        def go(name, **opts):
+            clear()
+            pil_reset()
+            for k, v in opts.items():
+                setf("ProngsInLine", k, v)
+            ids = [add(gem(i * 3.3, 0, 0, 3.0), name="po_%d" % i, layer_name="Gems") for i in range(4)]
+            vol = sum(Rhino.Geometry.VolumeMassProperties.Compute(doc.Objects.FindId(i).Geometry).Volume for i in ids)
+            ok, h = run("_-GP_ProngsInLine " + " ".join("_-SelName po_%d" % i for i in range(4)) + " _Enter")
+            bs = layer_breps("Prongs")
+            metal = sum(Rhino.Geometry.VolumeMassProperties.Compute(b).Volume for b in bs if b.IsSolid)
+            # Metal inside the stones (seat cut: none)
+            inside = 0.0
+            for b in bs:
+                for i in ids:
+                    x = Brep.CreateBooleanIntersection(b, doc.Objects.FindId(i).Geometry, 0.001)
+                    if x:
+                        inside += sum(Rhino.Geometry.VolumeMassProperties.Compute(y).Volume for y in x if y.IsSolid)
+            res[name] = {"ok": bool(ok), "n": len(bs), "solid": all(b.IsSolid for b in bs), "metal": round(metal, 3), "inside": round(inside, 4),
+                         "top": round(max(b.GetBoundingBox(True).Max.Z for b in bs), 3) if bs else None}
+        go("shared")                                   # 3 gaps x 2 + 2 ends x 2 = 10
+        go("double", Double=True)                      # 3 gaps x 4 + 4 = 16
+        go("one_side", BothSides=False)                # 3 + 2 = 5
+        go("ends_3", EndCount=3)                       # 6 + 2 x 3 = 12
+        go("ends_1_double", Double=True, EndCount=1)   # 12 + 2 = 14
+        go("ball", Head=1)
+        go("flat", Head=2)
+        go("pointed", Head=3)
+        go("taper_lean", Taper=0.4, Lean=15.0)
+        go("rail", Rail=True)                          # 10 prongs + 2 rails
+        go("union_rail", Rail=True, Union=True)        # one body per side, end middles none -> 2
+        go("seat", Seat=True)
+    finally:
+        pil_reset()
+    r = res
+    passed = (all(v["ok"] and v["solid"] for v in r.values())
+              and r["shared"]["n"] == 10 and r["double"]["n"] == 16 and r["one_side"]["n"] == 5
+              and r["ends_3"]["n"] == 12 and r["ends_1_double"]["n"] == 14
+              and all(r[k]["n"] == 10 for k in ("ball", "flat", "pointed", "taper_lean", "seat"))
+              # Every head ends at the same height (0.5 mm over the girdle middle)
+              and all(abs(r[k]["top"] - r["shared"]["top"]) < 0.01 for k in ("ball", "flat", "pointed"))
+              and r["taper_lean"]["metal"] < r["shared"]["metal"]
+              and r["rail"]["n"] == 12 and r["union_rail"]["n"] in (1, 2)
+              # The rail goes around the stones, not through them
+              and r["rail"]["inside"] < r["shared"]["inside"] + 0.01
+              and r["shared"]["inside"] > 0.001 and r["seat"]["inside"] < 0.0005)
+    return passed, json.dumps(r), ""
+
+
+def t_prongs_panel():
+    # Interactive: the panel opens next to the running command, "Двойные" changes the prongs, СОЗДАТЬ makes them
+    pil_reset()
+    for i in range(4):
+        add(gem(i * 3.3, 0, 0, 3.0), name="pp_%d" % i, layer_name="Gems")
+    flags = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static
+    cur = lambda: gp_type("GoldWindow").GetProperty("Current", flags).GetValue(None)
+    edit = lambda: gp_type("GP_ProngsInLine").GetField("Current", flags).GetValue(None)
+    st = {"n": 0, "log": {}}
+    import Eto
+    timer = Eto.Forms.UITimer()
+    timer.Interval = 0.2
+
+    def tick(sender, e):
+        st["n"] += 1
+        try:
+            w = cur()
+            if st["n"] == 3:
+                st["log"]["panel"] = w is not None
+                e_ = edit()
+                st["log"]["spots_before"] = e_.GetType().GetMethod("Spots").Invoke(e_, None).Count if e_ else None
+                if w is not None:
+                    st["log"]["set_double"] = bool(w.SetField("Крапаны между камнями", 1))
+                    st["log"]["set_rail"] = bool(w.SetField("Нижняя планка (соединить крапаны снизу)", True))
+            elif st["n"] == 6:
+                e_ = edit()
+                st["log"]["spots_double"] = e_.GetType().GetMethod("Spots").Invoke(e_, None).Count if e_ else None
+                if w is not None:
+                    st["log"]["pressed"] = bool(w.Press("СОЗДАТЬ"))
+            elif st["n"] > 40:
+                timer.Stop()
+                if Rhino.Commands.Command.InCommand():
+                    Rhino.RhinoApp.SendKeystrokes("", True)
+        except Exception:
+            st["log"]["error"] = traceback.format_exc()
+    timer.Elapsed += tick
+    timer.Start()
+    try:
+        ok = Rhino.RhinoApp.RunScript("_GP_ProngsInLine " + " ".join("_-SelName pp_%d" % i for i in range(4)) + " _Enter", False)
+    finally:
+        timer.Stop()
+    bs = layer_breps("Prongs")
+    lg = st["log"]
+    lg["objects"] = len(bs)
+    lg["panel_closed"] = cur() is None
+    pil_reset()
+    passed = (lg.get("panel") and lg.get("spots_before") == 10 and lg.get("spots_double") == 16 and lg.get("pressed")
+              and len(bs) == 18 and lg["panel_closed"])
+    return passed, json.dumps(lg), ""
+
+
 def t_support_gumball():
     # The gumball on a bridge: scale grips change the thickness, arrows move the bow
     bs = gp_type("BridgeShape")
@@ -887,7 +1000,11 @@ def main():
                t_ring_engrave, t_export_each_stl, t_prong_builder, t_flow_mesh, t_prong_history_and_edit, t_gems_on_curve, t_simulation,
                t_help_pages, t_ring_profile, t_rope, t_cathedral,
                t_support, t_sprue, t_gem_cutter_and_bezel, t_prongs_in_line,
-               t_prongs_apart, t_support_gumball, t_live_window, t_curve_unroll):
+               t_prongs_apart, t_prongs_options, t_prongs_panel, t_support_gumball, t_live_window, t_curve_unroll):
+        # GP_TESTS=t_a,t_b runs only those tests
+        only = os.environ.get("GP_TESTS")
+        if only and fn.__name__ not in only.split(","):
+            continue
         test(fn)
     passed = sum(1 for r in results if r.get("passed"))
     results.append({"summary": "%d/%d passed" % (passed, len(results))})
